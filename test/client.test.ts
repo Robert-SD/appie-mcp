@@ -350,7 +350,8 @@ describe("client.ts - AhClient", () => {
       assert.equal(parsed.searchParams.get("dynamicKey"), "value2");
     });
 
-    it("strips 'wi' prefix from product IDs in getProduct", async () => {
+    it("strips 'wi' prefix from product IDs in getProduct and keeps the full summary", async () => {
+      const longSummary = "Biologische halfvolle melk ".repeat(12).trim();
       let requestedUrl = "";
       let parsedBody: any = null;
       globalThis.fetch = async (input, init) => {
@@ -362,6 +363,7 @@ describe("client.ts - AhClient", () => {
               product: {
                 id: 196825,
                 title: "Test Product",
+                summary: longSummary,
                 brand: "AH",
                 salesUnitSize: "500 g",
                 priceV2: {
@@ -382,6 +384,8 @@ describe("client.ts - AhClient", () => {
       assert.equal(product.price.now, 1.99);
       assert.equal(product.price.was, 2.49);
       assert.equal(product.bonus, true);
+      assert.equal(product.summary, longSummary, "detail view keeps the full summary");
+      assert.ok(longSummary.length > PRODUCT_SUMMARY_MAX_CHARS);
       assert.ok(requestedUrl.endsWith("/graphql"));
       assert.equal(parsedBody.operationName, "FetchProductDetails");
       assert.deepEqual(parsedBody.variables, { productId: 196825 });
@@ -1481,5 +1485,74 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
       50,
       "every receipt in the window still got a per-receipt lookup"
     );
+  });
+
+  it("scans catalog searches with the bonus filter", async () => {
+    let searchUrl = "";
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/mobile-services/product/search/v2")) {
+        searchUrl = url;
+        return new Response(
+          JSON.stringify({
+            products: [
+              {
+                webshopId: 111,
+                title: "Halfvolle melk",
+                currentPrice: 1.0,
+                priceBeforeBonus: 1.5,
+                isBonus: true,
+              },
+            ],
+            page: { totalElements: 1 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (body.operationName === "FetchPosReceiptsPage") {
+        return new Response(
+          JSON.stringify({
+            data: {
+              posReceiptsPage: {
+                pagination: { totalElements: 1 },
+                posReceipts: rows(0, 1, 2),
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (body.operationName === "FetchPosReceiptsDetailsBatch") {
+        const data: Record<string, any> = {};
+        for (const key of Object.keys(body.variables || {})) {
+          if (!key.startsWith("id")) continue;
+          data[`r${key.slice(2)}`] = {
+            total: { amount: 10 },
+            transaction: { dateTime: new Date().toISOString() },
+            products: [
+              {
+                name: "Halfvolle Melk",
+                quantity: 1,
+                amount: { amount: 1.5 },
+                price: { amount: 1.5 },
+              },
+            ],
+          };
+        }
+        return new Response(JSON.stringify({ data }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("unexpected request", { status: 500 });
+    };
+
+    const digest = await client.getPromoDigest({ days: 30, minTimes: 1 });
+
+    assert.ok(searchUrl.includes("bonus%3DBonus"), `bonus filter missing: ${searchUrl}`);
+    assert.equal(digest.offers.length, 1);
+    assert.equal(digest.offers[0].matchedProduct, "Halfvolle melk");
+    assert.equal(digest.offers[0].purchasedTimes, 1);
   });
 });

@@ -55,7 +55,7 @@ export async function getProduct(
   if (!resp?.data?.product) {
     throw new Error(`Product not found for ID: ${productId}`);
   }
-  return mapGraphqlProduct(resp.data.product);
+  return mapGraphqlProduct(resp.data.product, { fullSummary: true });
 }
 
 export async function getProductAlternatives(
@@ -70,7 +70,9 @@ export async function getProductAlternatives(
   );
 
   const rawList = resp?.data?.productAlternatives?.products;
-  return Array.isArray(rawList) ? rawList.map(mapGraphqlProduct) : [];
+  return Array.isArray(rawList)
+    ? rawList.map((p: any) => mapGraphqlProduct(p))
+    : [];
 }
 
 export async function getProductsBulk(

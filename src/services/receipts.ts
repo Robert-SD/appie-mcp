@@ -194,7 +194,11 @@ export async function getPromoDigest(
     DIGEST_CONCURRENCY,
     async (item): Promise<PromoDigestOffer | null> => {
       try {
-        const searchRes = await searchProducts(t, { query: item.name, size: 3 });
+        const searchRes = await searchProducts(t, {
+          query: item.name,
+          bonusOnly: true,
+          size: 3,
+        });
         const match = searchRes.products.find((p) => p.bonus);
         if (!match) return null;
         return {

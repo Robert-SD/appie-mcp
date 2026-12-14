@@ -4,6 +4,7 @@ import { cacheKeyFor, cachePolicyFor } from "../src/cache-policy.js";
 import { mapWithConcurrency } from "../src/concurrency.js";
 import { buildReceiptDetailsBatchQuery } from "../src/graphql-queries.js";
 import {
+  PRODUCT_SUMMARY_MAX_CHARS,
   mapCategory,
   mapGraphqlProduct,
   mapProduct,
@@ -11,7 +12,6 @@ import {
   parsePositiveIntId,
   truncateSummary,
 } from "../src/mappers.js";
-import { PRODUCT_SUMMARY_MAX_CHARS } from "../src/mappers.js";
 
 describe("mappers & pure helpers", () => {
   it("parsePositiveIntId strips optional prefixes and validates positive integers", () => {
@@ -69,6 +69,14 @@ describe("mappers & pure helpers", () => {
 
     assert.equal(product.imageUrl, "https://static.ah.nl/large.jpg");
     assert.equal((product as any).images, undefined);
+  });
+
+  it("mapGraphqlProduct shortens list summaries but keeps fullSummary on detail views", () => {
+    const long = "z".repeat(PRODUCT_SUMMARY_MAX_CHARS + 80);
+    const raw = { id: 5, title: "AH Melk", summary: long };
+
+    assert.equal(mapGraphqlProduct(raw).summary, `${"z".repeat(PRODUCT_SUMMARY_MAX_CHARS)}…`);
+    assert.equal(mapGraphqlProduct(raw, { fullSummary: true }).summary, long);
   });
 
   it("truncateSummary caps product summaries at the configured length", () => {

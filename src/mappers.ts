@@ -118,9 +118,13 @@ export function mapProduct(raw: any): AhProduct {
 }
 
 /**
- * Normalize a GraphQL `Product` object into `AhProduct`.
+ * Normalize a GraphQL `Product` object into `AhProduct`. List payloads shorten
+ * the summary; pass `{ fullSummary: true }` for single-product detail views.
  */
-export function mapGraphqlProduct(p: any): AhProduct {
+export function mapGraphqlProduct(
+  p: any,
+  options: { fullSummary?: boolean } = {}
+): AhProduct {
   const now = p.priceV2?.now?.amount;
   const was = p.priceV2?.was?.amount;
   const isDiscounted =
@@ -144,11 +148,12 @@ export function mapGraphqlProduct(p: any): AhProduct {
         .filter((img: ImageLike | null): img is ImageLike => img !== null)
     : [];
 
+  const rawSummary = p.summary || p.highlights || p.additionalInformation;
   return {
     id: Number(p.id) || p.id,
     webProductId: p.id !== undefined && p.id !== null ? `wi${p.id}` : undefined,
     title: p.title || "",
-    summary: truncateSummary(p.summary || p.highlights || p.additionalInformation),
+    summary: options.fullSummary ? rawSummary : truncateSummary(rawSummary),
     brand: p.brand,
     price: {
       now: (isDiscounted ? now : (now ?? was)) ?? 0,

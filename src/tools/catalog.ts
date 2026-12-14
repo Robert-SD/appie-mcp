@@ -53,7 +53,7 @@ export function registerCatalogTools(server: McpServer, c: AhClient): void {
     {
       title: "Get Albert Heijn Product Details",
       description:
-        "Get detailed information for a specific Albert Heijn product: description (first 120 characters), allergens, unit sizes, pricing, and one image URL. Product pages are cached for up to 24 hours.",
+        "Get detailed information for a specific Albert Heijn product: full description, allergens, unit sizes, pricing, and one image URL. Product pages are cached for up to 24 hours.",
       annotations: { readOnlyHint: true },
       inputSchema: z.object({
         product_id: z
