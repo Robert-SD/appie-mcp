@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { AhClient } from "../src/client.js";
 import { resetSharedCache } from "../src/cache.js";
 import { saveTokens } from "../src/auth.js";
+import { PRODUCT_SUMMARY_MAX_CHARS } from "../src/mappers.js";
 import { AhProduct } from "../src/types.js";
 
 describe("client.ts - AhClient", () => {
@@ -286,7 +287,7 @@ describe("client.ts - AhClient", () => {
       const product = client.mapProduct({ id: 9, summary: longSummary });
 
       assert.ok(product.summary);
-      assert.ok(product.summary!.length <= 121);
+      assert.ok(product.summary!.length <= PRODUCT_SUMMARY_MAX_CHARS + 1);
       assert.ok(product.summary!.endsWith("…"));
     });
 
@@ -1325,7 +1326,7 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
   }
 
   /** mode "window": page 0 is recent, page 1+ is older than any cutoff. */
-  function stubUpstream(mode: "window" | "endless"): void {
+  function stubUpstream(mode: "window" | "endless" | "batch-fail"): void {
     globalThis.fetch = async (input, init) => {
       const url = String(input);
 
@@ -1358,6 +1359,9 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
 
       if (body.operationName === "FetchPosReceiptsDetailsBatch") {
         batchCalls += 1;
+        if (mode === "batch-fail") {
+          return new Response("upstream down", { status: 500 });
+        }
         lastBatchQuery = body.query;
         const data: Record<string, any> = {};
         for (const [key, value] of Object.entries(body.variables || {})) {
@@ -1464,5 +1468,18 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
     assert.deepEqual(receiptOffsets, [0, 50, 100]);
     assert.equal(detailCalls, 150);
     assert.equal(batchCalls, 8, "150 receipts are fetched in 20-receipt batches");
+  });
+
+  it("falls back to per-receipt lookups when a batch request fails", async () => {
+    stubUpstream("batch-fail");
+
+    await client.getPromoDigest({ days: 30, minTimes: 2 });
+
+    assert.equal(batchCalls, 3, "the three 20-receipt batches were attempted");
+    assert.equal(
+      detailCalls,
+      50,
+      "every receipt in the window still got a per-receipt lookup"
+    );
   });
 });

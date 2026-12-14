@@ -466,7 +466,7 @@ export async function getAccessContext(country?: AhCountry): Promise<AccessConte
   const tokens = await loadTokens(resolved);
   assertTokenCountryMatches(tokens, resolved, "use");
   let accessToken = tokens?.access_token;
-  const principal = tokens?.refresh_token || tokens?.access_token || null;
+  let principal = tokens?.refresh_token || tokens?.access_token || null;
   const { token: refreshToken } = resolveRefreshToken(tokens);
 
   if (!accessToken && !refreshToken) {
@@ -495,6 +495,9 @@ export async function getAccessContext(country?: AhCountry): Promise<AccessConte
     try {
       const fresh = await refreshTokens(tokens || undefined, { country: resolved });
       accessToken = fresh.access_token;
+      // AH rotates refresh tokens on refresh; keep the principal in step with
+      // the persisted tokens so the cache scope does not flip on the next call.
+      principal = fresh.refresh_token || fresh.access_token || principal;
     } catch (err) {
       if (err instanceof AhAuthError && err.code === "COUNTRY_MISMATCH") {
         throw err;

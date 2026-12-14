@@ -79,6 +79,28 @@ describe("mappers & pure helpers", () => {
     assert.ok(truncated.endsWith("…"));
     assert.equal(truncateSummary("short"), "short");
     assert.equal(truncateSummary(undefined), undefined);
+    assert.equal(truncateSummary(123 as any), undefined);
+    assert.equal(truncateSummary(""), undefined);
+
+    const emojis = truncateSummary("😀".repeat(PRODUCT_SUMMARY_MAX_CHARS + 5))!;
+    assert.equal(Array.from(emojis).length, PRODUCT_SUMMARY_MAX_CHARS + 1);
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(emojis), "no lone surrogate");
+  });
+
+  it("pickImageUrl falls back to a valid URL when dimensions are unusable", () => {
+    const weird = mapProduct({
+      id: 1,
+      title: "Weird image",
+      images: [{ url: "https://static.ah.nl/only.jpg", width: "abc", height: 500 }],
+    });
+    assert.equal(weird.imageUrl, "https://static.ah.nl/only.jpg");
+
+    const noDims = mapProduct({
+      id: 2,
+      title: "No dims",
+      images: [{ url: "https://static.ah.nl/first.jpg" }, { url: "https://static.ah.nl/second.jpg" }],
+    });
+    assert.equal(noDims.imageUrl, "https://static.ah.nl/first.jpg");
   });
 
   it("mapCategory keeps only the slim category fields that are present", () => {
@@ -109,6 +131,7 @@ describe("mappers & pure helpers", () => {
     assert.ok(query.includes("r0: posReceiptDetails(id: $id0)"));
     assert.ok(query.includes("r1: posReceiptDetails(id: $id1)"));
     assert.equal((query.match(/posReceiptDetails\(/g) || []).length, 2);
+    assert.throws(() => buildReceiptDetailsBatchQuery(0), /positive integer/);
   });
 
   it("mapStore formats street house numbers and service codes cleanly", () => {
@@ -153,11 +176,26 @@ describe("mappers & pure helpers", () => {
         body: { operationName: "FetchProductDetails" },
       })
     );
-    assert.ok(
-      cachePolicyFor("/graphql", {
-        method: "POST",
-        body: { operationName: "FetchPosReceiptsDetailsBatch" },
-      })
+    const batchPolicy = cachePolicyFor("/graphql", {
+      method: "POST",
+      body: { operationName: "FetchPosReceiptsDetailsBatch" },
+    });
+    assert.ok(batchPolicy);
+    assert.equal(
+      batchPolicy!.shouldCache!({ data: { r0: { id: 1 }, r1: { id: 2 } } }),
+      true
+    );
+    assert.equal(
+      batchPolicy!.shouldCache!({ data: { r0: { id: 1 }, r1: null } }),
+      false,
+      "a partial batch must not be cached"
+    );
+    assert.equal(
+      batchPolicy!.shouldCache!({
+        data: { r0: { id: 1 } },
+        errors: [{ message: "Subgraph errors redacted", path: ["r1"] }],
+      }),
+      false
     );
     assert.equal(
       cachePolicyFor("/graphql", {

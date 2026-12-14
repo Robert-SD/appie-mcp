@@ -47,11 +47,12 @@ const GRAPHQL_CACHE_POLICIES: Record<string, CacheRule> = {
   },
   FetchPosReceiptsDetailsBatch: {
     ttl: CACHE_TTL.receiptDetail,
-    shouldCache: (payload) =>
-      !payload?.errors?.length &&
-      typeof payload?.data === "object" &&
-      payload.data !== null &&
-      Object.values(payload.data).some((value) => value != null),
+    shouldCache: (payload) => {
+      if (payload?.errors?.length) return false;
+      if (typeof payload?.data !== "object" || payload.data === null) return false;
+      const entries = Object.values(payload.data);
+      return entries.length > 0 && entries.every((value) => value != null);
+    },
   },
   BargainItems: {
     ttl: CACHE_TTL.offers,

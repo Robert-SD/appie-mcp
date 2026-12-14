@@ -24,7 +24,10 @@ export async function searchStores(
     isPostalCode && trimmed
       ? { postalCode: trimmed.replace(/\s+/g, "").toUpperCase() }
       : {};
-  const resultLimit = Math.max(1, Math.trunc(limit));
+  const requestedLimit = Number(limit);
+  const resultLimit = Number.isFinite(requestedLimit)
+    ? Math.max(1, Math.trunc(requestedLimit))
+    : 20;
   // The upstream API has no city-name filter, so city searches scan the full
   // store list and filter locally; the requested limit applies to returned rows.
   const upstreamLimit = isPostalCode ? resultLimit : 1500;

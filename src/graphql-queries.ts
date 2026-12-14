@@ -118,7 +118,6 @@ export const GRAPHQL_QUERIES = {
       slug
       active
       totalProductCount
-      topLevelImage
     }
   }`,
 
@@ -129,7 +128,6 @@ export const GRAPHQL_QUERIES = {
       slug
       active
       totalProductCount
-      children
     }
   }`,
 
@@ -425,6 +423,9 @@ export const GRAPHQL_QUERIES = {
  * batch costs one upstream round trip instead of one per receipt.
  */
 export function buildReceiptDetailsBatchQuery(count: number): string {
+  if (!Number.isInteger(count) || count < 1) {
+    throw new Error(`Receipt detail batch size must be a positive integer, got ${count}`);
+  }
   const names = Array.from({ length: count }, (_, i) => i);
   const variableDefs = names.map((i) => `$id${i}: String!`).join(", ");
   const selections = names

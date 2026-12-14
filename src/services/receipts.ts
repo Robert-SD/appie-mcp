@@ -150,7 +150,17 @@ export async function getPromoDigest(
       try {
         return await getReceiptDetailsBatch(t, batch);
       } catch {
-        return batch.map(() => null);
+        // A failed batch falls back to the per-receipt path so one transport
+        // error cannot silently drop up to 20 receipts from the digest.
+        const fallback: Array<Receipt | null> = [];
+        for (const id of batch) {
+          try {
+            fallback.push(await getReceiptDetails(t, id));
+          } catch {
+            fallback.push(null);
+          }
+        }
+        return fallback;
       }
     }
   );
@@ -170,10 +180,14 @@ export async function getPromoDigest(
 
   const frequent = Array.from(itemCounts.values())
     .filter((x) => x.count >= minTimes)
-    .sort((a, b) => b.count - a.count);
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   // Each frequent item costs a catalog search: cap the scan so a long purchase
-  // history cannot fan out into unbounded upstream traffic.
-  const searchTargets = frequent.slice(0, AH_DIGEST_MAX_SEARCHES);
+  // history cannot fan out into unbounded upstream traffic, but never search
+  // fewer candidates than the caller's requested limit.
+  const searchTargets = frequent.slice(
+    0,
+    Math.max(limit, AH_DIGEST_MAX_SEARCHES)
+  );
 
   const searchCandidates = await mapWithConcurrency(
     searchTargets,

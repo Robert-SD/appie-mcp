@@ -11,13 +11,15 @@ import {
   StoreInfo,
 } from "./types.js";
 
-/** Product list summaries are shortened to keep tool payloads small. */
+/** Product summaries (search, offers and detail payloads) are shortened to keep tool output small. */
 export const PRODUCT_SUMMARY_MAX_CHARS = 120;
 
 export function truncateSummary(text: string | undefined): string | undefined {
-  if (!text) return undefined;
+  if (typeof text !== "string" || text.length === 0) return undefined;
   if (text.length <= PRODUCT_SUMMARY_MAX_CHARS) return text;
-  return `${text.slice(0, PRODUCT_SUMMARY_MAX_CHARS).trimEnd()}…`;
+  const codePoints = Array.from(text);
+  if (codePoints.length <= PRODUCT_SUMMARY_MAX_CHARS) return text;
+  return `${codePoints.slice(0, PRODUCT_SUMMARY_MAX_CHARS).join("").trimEnd()}…`;
 }
 
 type ImageLike = { url?: string; width?: number; height?: number };
@@ -28,8 +30,11 @@ function pickImageUrl(images: ImageLike[] | undefined): string | undefined {
   let bestArea = -1;
   for (const img of images) {
     if (!img?.url) continue;
-    const area = (img.width ?? 0) * (img.height ?? 0);
-    if (area >= bestArea) {
+    const width = Number(img.width);
+    const height = Number(img.height);
+    const area =
+      Number.isFinite(width) && Number.isFinite(height) ? width * height : 0;
+    if (area > bestArea) {
       bestArea = area;
       bestUrl = img.url;
     }
@@ -106,7 +111,7 @@ export function mapProduct(raw: any): AhProduct {
     bonus: Boolean(raw.isBonus || raw.bonus || raw.shield?.bonus || isDiscounted),
     bonusMechanism: raw.bonusMechanism || raw.shield?.text,
     discountType: raw.discountType || raw.price?.discountType,
-    imageUrl: pickImageUrl(toImageLikes(raw.images ?? raw.image)),
+    imageUrl: pickImageUrl(toImageLikes(raw.images || raw.image)),
     category: raw.mainCategory || raw.category || raw.taxonomy?.name,
     availableOnline: raw.availableOnline,
   };
