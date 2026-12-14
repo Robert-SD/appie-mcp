@@ -6,7 +6,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as dotenv from "dotenv";
 import { parseCountry, setActiveCountry } from "./auth.js";
-import { runCliCommand } from "./cli.js";
+import { runCliCommand, splitGlobalFlags } from "./cli.js";
 import { AhClient } from "./client.js";
 import { resolveHttpConfigFromEnv, startHttpServer } from "./http.js";
 import { registerAccountTools } from "./tools/account.js";
@@ -118,8 +118,7 @@ async function startStreamableHttp(args: string[], client: AhClient): Promise<vo
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  const countryFlag = readFlag(args, "country");
+  const { countryFlag, rest: args } = splitGlobalFlags(process.argv.slice(2));
   if (countryFlag !== undefined) {
     setActiveCountry(parseCountry(countryFlag));
   }

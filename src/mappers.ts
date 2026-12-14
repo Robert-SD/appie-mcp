@@ -268,10 +268,10 @@ function pickLargestRecipeImage(
 }
 
 function toRecipeUrl(
+  webBase: string,
   href?: string | null,
   id?: number | string,
-  slug?: string | null,
-  webBase: string = COUNTRY_CONFIGS.NL.webBase
+  slug?: string | null
 ): string | undefined {
   if (href) {
     return href.startsWith("http") ? href : `${webBase}${href}`;
@@ -282,7 +282,7 @@ function toRecipeUrl(
   return undefined;
 }
 
-export function mapRecipeSummary(raw: any, webBase?: string): Recipe {
+export function mapRecipeSummary(raw: any, webBase: string): Recipe {
   return {
     id: raw.id,
     title: raw.title,
@@ -291,7 +291,7 @@ export function mapRecipeSummary(raw: any, webBase?: string): Recipe {
     ovenTimeMinutes: raw.time?.oven ?? undefined,
     waitTimeMinutes: raw.time?.wait ?? undefined,
     imageUrl: pickLargestRecipeImage(raw.images),
-    url: toRecipeUrl(undefined, raw.id, raw.slug, webBase),
+    url: toRecipeUrl(webBase, undefined, raw.id, raw.slug),
     ingredients: [],
   };
 }
@@ -299,7 +299,7 @@ export function mapRecipeSummary(raw: any, webBase?: string): Recipe {
 export function mapRecipeDetails(
   data: any,
   fallbackId: number,
-  webBase?: string
+  webBase: string
 ): Recipe {
   return {
     id: data.id ?? fallbackId,
@@ -309,7 +309,7 @@ export function mapRecipeDetails(
     ovenTimeMinutes: data.ovenTime ?? undefined,
     waitTimeMinutes: data.waitTime ?? undefined,
     imageUrl: pickLargestRecipeImage(data.images),
-    url: toRecipeUrl(data.href, data.id ?? fallbackId, undefined, webBase),
+    url: toRecipeUrl(webBase, data.href, data.id ?? fallbackId),
     instructions: Array.isArray(data.preparation?.steps)
       ? data.preparation.steps
       : [],
@@ -336,8 +336,8 @@ export function mapRecipeDetails(
 
 export function isStoreOpenNow(
   openingDays: any,
-  timeZone: string = COUNTRY_CONFIGS.NL.timeZone,
-  locale: string = COUNTRY_CONFIGS.NL.locale
+  timeZone: string = getCountryConfig().timeZone,
+  locale: string = getCountryConfig().locale
 ): boolean | undefined {
   if (!Array.isArray(openingDays) || openingDays.length === 0) return undefined;
   const flatDays = Array.isArray(openingDays[0]) ? openingDays[0] : openingDays;

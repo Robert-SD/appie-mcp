@@ -31,6 +31,11 @@ import {
 export * from "./token-store.js";
 export * from "./country.js";
 
+/**
+ * @deprecated Albert Heijn Netherlands constants, kept for backwards compatibility.
+ * Country-specific values live in {@link COUNTRY_CONFIGS}; read those instead so
+ * Belgium deployments cannot accidentally resolve Dutch defaults.
+ */
 export const AUTH_CONFIG = {
   domain: COUNTRY_CONFIGS.NL.domain,
   api_base: COUNTRY_CONFIGS.NL.apiBase,
@@ -260,26 +265,39 @@ export async function exchangeCode(
   tokens.country = cfg.country;
 
   if (opts.save) {
-    await saveTokens(tokens);
+    await saveTokens(tokens, cfg.country);
   }
 
   return tokens;
 }
 
-let inflightRefresh: Promise<TokensData> | null = null;
+const inflightRefreshes = new Map<AhCountry, Promise<TokensData>>();
 
 export async function refreshTokens(
   existing?: TokensData,
   opts: { country?: AhCountry } = {}
 ): Promise<TokensData> {
   const store = getTokenStore();
-  const initialTokens = existing || (await loadTokens());
+  const requestedCountry = opts.country ? resolveCountry(opts.country) : undefined;
+  const initialTokens = existing || (await loadTokens(requestedCountry));
   const initialRefreshToken = initialTokens?.refresh_token;
   const initialSavedAt = initialTokens?.saved_at;
-  const cfg = getCountryConfig(opts.country ?? initialTokens?.country);
+  const initialCountry = initialTokens?.country ? resolveCountry(initialTokens.country) : undefined;
+
+  // A token file tagged with another country would refresh against one host while
+  // saving into the other country's file, so refuse instead of guessing.
+  if (requestedCountry && initialCountry && requestedCountry !== initialCountry) {
+    throw new AhAuthError(
+      "COUNTRY_MISMATCH",
+      `Refusing to refresh a ${initialCountry} token as ${requestedCountry}. Run ` +
+        `'appie-mcp login${requestedCountry === "BE" ? " --country be" : ""}' to authenticate for ${requestedCountry}.`
+    );
+  }
+
+  const cfg = getCountryConfig(requestedCountry ?? initialCountry);
 
   const doRefresh = async (ctx?: { waited?: boolean }): Promise<TokensData> => {
-    const tokens = (await loadTokens()) || initialTokens || null;
+    const tokens = (await loadTokens(cfg.country)) || initialTokens || null;
     const { token: rToken } = resolveRefreshToken(tokens);
 
     // Coalesce concurrent refreshes: if another process refreshed the token
@@ -303,7 +321,7 @@ export async function refreshTokens(
       );
     }
 
-    await assertTokensPathWritable();
+    await assertTokensPathWritable(cfg.country);
 
     const tokenUrl = `${cfg.apiBase}/mobile-auth/v1/auth/token/refresh`;
     const payload = {
@@ -337,20 +355,23 @@ export async function refreshTokens(
       refreshed.refresh_token = rToken;
     }
 
-    await saveTokens(refreshed);
+    await saveTokens(refreshed, cfg.country);
     return refreshed;
   };
 
   if (store.withLock) {
-    return await store.withLock(doRefresh);
+    return await store.withLock(doRefresh, cfg.country);
   }
 
-  if (!inflightRefresh) {
-    inflightRefresh = doRefresh().finally(() => {
-      inflightRefresh = null;
-    });
+  const pending = inflightRefreshes.get(cfg.country);
+  if (pending) {
+    return await pending;
   }
-  return await inflightRefresh;
+  const started = doRefresh().finally(() => {
+    inflightRefreshes.delete(cfg.country);
+  });
+  inflightRefreshes.set(cfg.country, started);
+  return await started;
 }
 
 export async function getAnonymousToken(country?: AhCountry): Promise<TokensData> {
@@ -415,7 +436,7 @@ async function getCachedAnonymousToken(country?: AhCountry): Promise<string> {
 
 export async function getValidAccessToken(country?: AhCountry): Promise<string> {
   const resolved = resolveCountry(country);
-  const tokens = await loadTokens();
+  const tokens = await loadTokens(resolved);
   let accessToken = tokens?.access_token;
   const { token: refreshToken } = resolveRefreshToken(tokens);
 

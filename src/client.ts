@@ -61,7 +61,7 @@ export class AhClient {
    * account's cache, while ephemeral anonymous tokens stay stable across calls.
    */
   private async authScope(): Promise<string> {
-    const tokens = await loadTokens();
+    const tokens = await loadTokens(this.country);
     const principal = tokens?.refresh_token || tokens?.access_token;
     const scope = principal
       ? `${this.country}:${cacheKey("auth", [principal]).split(" ").pop()!}`

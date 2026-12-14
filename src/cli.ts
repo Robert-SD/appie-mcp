@@ -8,22 +8,42 @@ import {
 } from "./auth.js";
 import { AhClient } from "./client.js";
 
-function readCountryFlag(args: string[]): string | undefined {
+/**
+ * Split global flags (currently `--country <NL|BE>`) out of an argument list so they
+ * work in any position: `--country be status` and `status --country be` are equivalent.
+ * Returns the remaining arguments untouched, so subcommand dispatch sees the command
+ * first even when a global flag was written before it.
+ */
+export function splitGlobalFlags(args: string[]): { countryFlag?: string; rest: string[] } {
+  const rest: string[] = [];
+  let countryFlag: string | undefined;
+
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg.startsWith("--country=")) {
-      return arg.slice("--country=".length);
+      const value = arg.slice("--country=".length).trim();
+      if (!value) throw new Error("--country requires a value (NL or BE).");
+      countryFlag = value;
+      continue;
     }
-    if (arg === "--country" && i + 1 < args.length) {
-      return args[i + 1];
+    if (arg === "--country") {
+      const value = args[i + 1];
+      if (!value || value.startsWith("-")) {
+        throw new Error("--country requires a value (NL or BE).");
+      }
+      countryFlag = value.trim();
+      i++;
+      continue;
     }
+    rest.push(arg);
   }
-  return undefined;
+
+  return { countryFlag, rest };
 }
 
 export async function showStatus(client: AhClient): Promise<void> {
   const cfg = getCountryConfig(client.country);
-  let tokens = await loadTokens();
+  let tokens = await loadTokens(client.country);
   if (!tokens && (process.env.APPIE_REFRESH_TOKEN || process.env.AH_REFRESH_TOKEN)) {
     try {
       tokens = await refreshTokens(undefined, { country: client.country });
@@ -78,13 +98,13 @@ export async function runCliCommand(
   args: string[],
   client: AhClient
 ): Promise<boolean> {
-  const cmd = args[0]?.toLowerCase();
-  const countryFlag = readCountryFlag(args);
+  const { countryFlag, rest } = splitGlobalFlags(args);
+  const cmd = rest[0]?.toLowerCase();
   const country = countryFlag ? resolveCountry(countryFlag) : client.country;
 
   if (cmd === "login") {
-    const manual = args.includes("--manual");
-    const save = args.includes("--save");
+    const manual = rest.includes("--manual");
+    const save = rest.includes("--save");
     await loginCli({ manual, save, country });
     return true;
   }

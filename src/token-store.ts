@@ -38,6 +38,8 @@ export function getProjectDir(): string {
 export const TOKENS_FILE_ENV_VAR = "APPIE_TOKENS_FILE";
 export const LEGACY_TOKENS_FILE_ENV_VAR = "AH_TOKENS_FILE";
 
+let warnedEnvOverride = false;
+
 /**
  * Resolve the path for tokens.json following the XDG Base Directory standard.
  *
@@ -54,7 +56,16 @@ export const LEGACY_TOKENS_FILE_ENV_VAR = "AH_TOKENS_FILE";
  */
 export function getTokensFilePath(country?: AhCountry): string {
   const envPath = process.env.APPIE_TOKENS_FILE || process.env.AH_TOKENS_FILE;
-  if (envPath) return path.resolve(envPath.replace(/^~/, os.homedir()));
+  if (envPath) {
+    if (!warnedEnvOverride && resolveCountry(country) === "BE") {
+      warnedEnvOverride = true;
+      console.error(
+        `[appie-mcp] WARNING: ${TOKENS_FILE_ENV_VAR}/${LEGACY_TOKENS_FILE_ENV_VAR} overrides the country-scoped ` +
+          `token paths, so the NL and BE sessions will share one file. Unset it to keep them separate.`
+      );
+    }
+    return path.resolve(envPath.replace(/^~/, os.homedir()));
+  }
 
   const resolvedCountry = resolveCountry(country);
   const fileName = resolvedCountry === "BE" ? "tokens-be.json" : "tokens.json";
@@ -86,17 +97,17 @@ export function getTokensFilePath(country?: AhCountry): string {
  * Vault, AWS Secrets Manager, or Redis) via `setTokenStore()`.
  */
 export interface TokenStore {
-  load(): TokensData | null | Promise<TokensData | null>;
-  save(tokens: TokensData): void | Promise<void>;
-  assertWritable?(): void | Promise<void>;
-  withLock?<T>(fn: (ctx: { waited: boolean }) => Promise<T>): Promise<T>;
+  load(country?: AhCountry): TokensData | null | Promise<TokensData | null>;
+  save(tokens: TokensData, country?: AhCountry): void | Promise<void>;
+  assertWritable?(country?: AhCountry): void | Promise<void>;
+  withLock?<T>(fn: (ctx: { waited: boolean }) => Promise<T>, country?: AhCountry): Promise<T>;
 }
 
 export class FileTokenStore implements TokenStore {
-  constructor(private getFilePath: () => string = getTokensFilePath) {}
+  constructor(private getFilePath: (country?: AhCountry) => string = getTokensFilePath) {}
 
-  load(): TokensData | null {
-    const filePath = this.getFilePath();
+  load(country?: AhCountry): TokensData | null {
+    const filePath = this.getFilePath(country);
     if (fs.existsSync(filePath)) {
       try {
         const content = fs.readFileSync(filePath, "utf-8");
@@ -112,8 +123,8 @@ export class FileTokenStore implements TokenStore {
     return null;
   }
 
-  assertWritable(): void {
-    const filePath = this.getFilePath();
+  assertWritable(country?: AhCountry): void {
+    const filePath = this.getFilePath(country);
     try {
       const dir = path.dirname(filePath);
       fs.mkdirSync(dir, { recursive: true });
@@ -133,8 +144,8 @@ export class FileTokenStore implements TokenStore {
     }
   }
 
-  save(tokens: TokensData): void {
-    const filePath = this.getFilePath();
+  save(tokens: TokensData, country?: AhCountry): void {
+    const filePath = this.getFilePath(country ?? tokens.country);
     const dir = path.dirname(filePath);
     const tempPath = path.join(
       dir,
@@ -175,8 +186,8 @@ export class FileTokenStore implements TokenStore {
     }
   }
 
-  getLockFilePath(): string {
-    const filePath = this.getFilePath();
+  getLockFilePath(country?: AhCountry): string {
+    const filePath = this.getFilePath(country);
     const dir = path.dirname(filePath);
     const base = path.basename(filePath);
     return path.join(dir, `.${base}.lock`);
@@ -188,9 +199,10 @@ export class FileTokenStore implements TokenStore {
    */
   async acquireLock(
     timeoutMs = 15000,
-    staleMs = 10000
+    staleMs = 10000,
+    country?: AhCountry
   ): Promise<{ release: () => void; waited: boolean }> {
-    const lockPath = this.getLockFilePath();
+    const lockPath = this.getLockFilePath(country);
     const dir = path.dirname(lockPath);
     try {
       fs.mkdirSync(dir, { recursive: true });
@@ -298,8 +310,8 @@ export class FileTokenStore implements TokenStore {
     }
   }
 
-  async withLock<T>(fn: (ctx: { waited: boolean }) => Promise<T>): Promise<T> {
-    const { release, waited } = await this.acquireLock();
+  async withLock<T>(fn: (ctx: { waited: boolean }) => Promise<T>, country?: AhCountry): Promise<T> {
+    const { release, waited } = await this.acquireLock(15000, 10000, country);
     try {
       return await fn({ waited });
     } finally {
@@ -309,18 +321,20 @@ export class FileTokenStore implements TokenStore {
 }
 
 export class MemoryTokenStore implements TokenStore {
-  private tokens: TokensData | null = null;
+  private readonly tokensByCountry = new Map<AhCountry, TokensData>();
   private lockPromise: Promise<void> = Promise.resolve();
   private pendingLocks = 0;
 
   constructor(initialTokens?: TokensData | null) {
-    this.tokens = initialTokens ?? null;
+    if (initialTokens) {
+      this.tokensByCountry.set(resolveCountry(initialTokens.country), initialTokens);
+    }
   }
-  load(): TokensData | null {
-    return this.tokens;
+  load(country?: AhCountry): TokensData | null {
+    return this.tokensByCountry.get(resolveCountry(country)) ?? null;
   }
-  save(tokens: TokensData): void {
-    this.tokens = tokens;
+  save(tokens: TokensData, country?: AhCountry): void {
+    this.tokensByCountry.set(resolveCountry(country ?? tokens.country), tokens);
   }
   assertWritable(): void {}
 
@@ -403,19 +417,19 @@ export function setTokenStore(store: TokenStore | null): void {
   activeTokenStore = store;
 }
 
-export function loadTokens(): TokensData | null | Promise<TokensData | null> {
-  return getTokenStore().load();
+export function loadTokens(country?: AhCountry): TokensData | null | Promise<TokensData | null> {
+  return getTokenStore().load(country);
 }
 
-export function assertTokensPathWritable(): void | Promise<void> {
+export function assertTokensPathWritable(country?: AhCountry): void | Promise<void> {
   const store = getTokenStore();
   if (store.assertWritable) {
-    return store.assertWritable();
+    return store.assertWritable(country);
   }
 }
 
-export function saveTokens(tokens: TokensData): void | Promise<void> {
-  return getTokenStore().save(tokens);
+export function saveTokens(tokens: TokensData, country?: AhCountry): void | Promise<void> {
+  return getTokenStore().save(tokens, country ?? tokens.country);
 }
 
 /**
