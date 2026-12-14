@@ -1,5 +1,6 @@
 import { GRAPHQL_QUERIES } from "../graphql-queries.js";
 import {
+  mapCategory,
   mapGraphqlProduct,
   mapProduct,
   parsePositiveIntId,
@@ -54,7 +55,7 @@ export async function getProduct(
   if (!resp?.data?.product) {
     throw new Error(`Product not found for ID: ${productId}`);
   }
-  return mapGraphqlProduct(resp.data.product);
+  return mapGraphqlProduct(resp.data.product, { fullSummary: true });
 }
 
 export async function getProductAlternatives(
@@ -69,7 +70,9 @@ export async function getProductAlternatives(
   );
 
   const rawList = resp?.data?.productAlternatives?.products;
-  return Array.isArray(rawList) ? rawList.map(mapGraphqlProduct) : [];
+  return Array.isArray(rawList)
+    ? rawList.map((p: any) => mapGraphqlProduct(p))
+    : [];
 }
 
 export async function getProductsBulk(
@@ -93,7 +96,8 @@ export async function getCategories(t: AhTransport): Promise<Category[]> {
     "FetchCategories",
     GRAPHQL_QUERIES.FetchCategories
   );
-  return resp?.data?.productTopLevelTaxonomies || [];
+  const raw = resp?.data?.productTopLevelTaxonomies;
+  return Array.isArray(raw) ? raw.map(mapCategory) : [];
 }
 
 export async function getSubCategories(
@@ -108,7 +112,9 @@ export async function getSubCategories(
   );
   const all = resp?.data?.productTaxonomyById;
   if (!Array.isArray(all)) return [];
-  return all.filter((item: any) => Number(item?.id) !== numericId);
+  return all
+    .filter((item: any) => Number(item?.id) !== numericId)
+    .map(mapCategory);
 }
 
 export async function getSearchSuggestions(

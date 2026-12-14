@@ -10,6 +10,7 @@ import {
   getTokensFilePath,
   loadTokens,
   saveTokens,
+  getAccessContext,
   getValidAccessToken,
   refreshTokens,
   exchangeCode,
@@ -239,6 +240,65 @@ describe("auth.ts", () => {
       const saved = loadTokens();
       assert.equal(saved?.access_token, "brand_new_access_token");
       assert.equal(saved?.refresh_token, "rotated_refresh_token");
+    });
+
+    it("reports the rotated refresh token as principal so the cache scope stays stable", async () => {
+      const expiredTokens: TokensData = {
+        access_token: "old_expired_access_token",
+        refresh_token: "active_refresh_token",
+        expires_in: 7200,
+        saved_at: new Date(Date.now() - 8000 * 1000).toISOString(),
+      };
+      saveTokens(expiredTokens);
+
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            access_token: "brand_new_access_token",
+            refresh_token: "rotated_refresh_token",
+            expires_in: 7200,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+
+      const first = await getAccessContext();
+      assert.equal(first.accessToken, "brand_new_access_token");
+      assert.equal(first.principal, "rotated_refresh_token");
+
+      // The next call reads the persisted tokens and must see the same principal
+      // (a differing principal would clear the whole response cache).
+      const second = await getAccessContext();
+      assert.equal(second.principal, first.principal);
+    });
+
+    it("reports a non-null principal when the session bootstraps from an env refresh token", async () => {
+      process.env.APPIE_REFRESH_TOKEN = "env_refresh_token";
+
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            access_token: "env_refreshed_access_token",
+            refresh_token: "env_rotated_refresh_token",
+            expires_in: 7200,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+
+      const context = await getAccessContext();
+      assert.equal(context.accessToken, "env_refreshed_access_token");
+      assert.equal(context.principal, "env_rotated_refresh_token");
+    });
+
+    it("reports a null principal for anonymous access", async () => {
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ access_token: "anon_token", expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      const context = await getAccessContext();
+      assert.equal(context.accessToken, "anon_token");
+      assert.equal(context.principal, null);
     });
 
     it("refreshes token when within the 10-minute (600s) buffer before expiration", async () => {

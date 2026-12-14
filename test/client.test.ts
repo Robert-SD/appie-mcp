@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { AhClient } from "../src/client.js";
 import { resetSharedCache } from "../src/cache.js";
 import { saveTokens } from "../src/auth.js";
+import { PRODUCT_SUMMARY_MAX_CHARS } from "../src/mappers.js";
 import { AhProduct } from "../src/types.js";
 
 describe("client.ts - AhClient", () => {
@@ -257,25 +258,37 @@ describe("client.ts - AhClient", () => {
       assert.equal(p3.webProductId, undefined);
     });
 
-    it("maps image arrays and single image objects", () => {
-      // Array of images
+    it("maps the largest product image to a single imageUrl", () => {
+      // Array of images: the largest by area wins, coordinates are dropped
       const p1 = client.mapProduct({
         id: 1,
-        images: [{ url: "https://img.ah.nl/1.jpg" }, { url: "https://img.ah.nl/2.jpg" }],
+        images: [
+          { url: "https://img.ah.nl/small.jpg", width: 200, height: 200 },
+          { url: "https://img.ah.nl/large.jpg", width: 800, height: 800 },
+        ],
       });
-      assert.equal(p1.images?.length, 2);
-      assert.equal(p1.images?.[0].url, "https://img.ah.nl/1.jpg");
+      assert.equal(p1.imageUrl, "https://img.ah.nl/large.jpg");
+      assert.equal((p1 as any).images, undefined);
 
       // Single image object
       const p2 = client.mapProduct({
         id: 2,
         image: { url: "https://img.ah.nl/single.jpg" },
       });
-      assert.deepEqual(p2.images, [{ url: "https://img.ah.nl/single.jpg" }]);
+      assert.equal(p2.imageUrl, "https://img.ah.nl/single.jpg");
 
       // No image
       const p3 = client.mapProduct({ id: 3 });
-      assert.deepEqual(p3.images, []);
+      assert.equal(p3.imageUrl, undefined);
+    });
+
+    it("truncates long product summaries to the payload budget", () => {
+      const longSummary = "x".repeat(400);
+      const product = client.mapProduct({ id: 9, summary: longSummary });
+
+      assert.ok(product.summary);
+      assert.ok(product.summary!.length <= PRODUCT_SUMMARY_MAX_CHARS + 1);
+      assert.ok(product.summary!.endsWith("…"));
     });
 
     it("resolves category fallbacks: mainCategory > category > taxonomy.name", () => {
@@ -337,7 +350,8 @@ describe("client.ts - AhClient", () => {
       assert.equal(parsed.searchParams.get("dynamicKey"), "value2");
     });
 
-    it("strips 'wi' prefix from product IDs in getProduct", async () => {
+    it("strips 'wi' prefix from product IDs in getProduct and keeps the full summary", async () => {
+      const longSummary = "Biologische halfvolle melk ".repeat(12).trim();
       let requestedUrl = "";
       let parsedBody: any = null;
       globalThis.fetch = async (input, init) => {
@@ -349,6 +363,7 @@ describe("client.ts - AhClient", () => {
               product: {
                 id: 196825,
                 title: "Test Product",
+                summary: longSummary,
                 brand: "AH",
                 salesUnitSize: "500 g",
                 priceV2: {
@@ -369,6 +384,8 @@ describe("client.ts - AhClient", () => {
       assert.equal(product.price.now, 1.99);
       assert.equal(product.price.was, 2.49);
       assert.equal(product.bonus, true);
+      assert.equal(product.summary, longSummary, "detail view keeps the full summary");
+      assert.ok(longSummary.length > PRODUCT_SUMMARY_MAX_CHARS);
       assert.ok(requestedUrl.endsWith("/graphql"));
       assert.equal(parsedBody.operationName, "FetchProductDetails");
       assert.deepEqual(parsedBody.variables, { productId: 196825 });
@@ -894,6 +911,29 @@ describe("client.ts - AhClient", () => {
       assert.deepEqual(capturedVariables, { filter: { postalCode: "1071AP" }, limit: 20 });
     });
 
+    it("searchStores slices city matches to the requested limit", async () => {
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              storesSearch: {
+                result: [
+                  { id: 1, name: "AH Dam", address: { city: "Amsterdam" } },
+                  { id: 2, name: "AH Leidseplein", address: { city: "Amsterdam" } },
+                  { id: 3, name: "AH Utrecht", address: { city: "Utrecht" } },
+                ],
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+
+      const stores = await client.searchStores("Amsterdam", 1);
+
+      assert.equal(stores.length, 1);
+      assert.equal(stores[0].id, 1);
+    });
+
     it("getProductAlternatives, getCategories, and getSubCategories query GraphQL", async () => {
       const operations: Array<{ op: string; vars: any }> = [];
       globalThis.fetch = async (_input, init) => {
@@ -1275,6 +1315,8 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
   let originalFetch: typeof globalThis.fetch;
   let receiptOffsets: number[];
   let detailCalls: number;
+  let batchCalls = 0;
+  let lastBatchQuery = "";
   let lastSearchUrl: string;
 
   function rows(offset: number, count: number, daysAgo: number): any[] {
@@ -1288,7 +1330,7 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
   }
 
   /** mode "window": page 0 is recent, page 1+ is older than any cutoff. */
-  function stubUpstream(mode: "window" | "endless"): void {
+  function stubUpstream(mode: "window" | "endless" | "batch-fail"): void {
     globalThis.fetch = async (input, init) => {
       const url = String(input);
 
@@ -1319,6 +1361,34 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
         );
       }
 
+      if (body.operationName === "FetchPosReceiptsDetailsBatch") {
+        batchCalls += 1;
+        if (mode === "batch-fail") {
+          return new Response("upstream down", { status: 500 });
+        }
+        lastBatchQuery = body.query;
+        const data: Record<string, any> = {};
+        for (const [key, value] of Object.entries(body.variables || {})) {
+          if (!key.startsWith("id")) continue;
+          detailCalls += 1;
+          const alias = `r${key.slice(2)}`;
+          data[alias] = {
+            total: { amount: 10 },
+            subtotalDiscount: { amount: 0 },
+            transaction: { dateTime: new Date().toISOString() },
+            products: [],
+          };
+          assert.ok(
+            body.query.includes(`${alias}: posReceiptDetails(id: $${key})`),
+            `batch query must alias ${alias}`
+          );
+        }
+        return new Response(JSON.stringify({ data }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
       detailCalls += 1;
       return new Response(
         JSON.stringify({
@@ -1343,6 +1413,8 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
     originalFetch = globalThis.fetch;
     receiptOffsets = [];
     detailCalls = 0;
+    batchCalls = 0;
+    lastBatchQuery = "";
     lastSearchUrl = "";
 
     saveTokens({
@@ -1387,7 +1459,9 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
     await client.getPromoDigest({ days: 30, minTimes: 2 });
 
     assert.deepEqual(receiptOffsets, [0, 50]);
-    assert.equal(detailCalls, 50, "only receipts inside the window cost a details call");
+    assert.equal(detailCalls, 50, "only receipts inside the window cost a details lookup");
+    assert.equal(batchCalls, 3, "50 receipts are fetched in 20-receipt batches");
+    assert.ok(lastBatchQuery.includes("r0: posReceiptDetails(id: $id0)"));
   });
 
   it("bounds the receipt walk at 150 receipts", async () => {
@@ -1397,5 +1471,88 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
 
     assert.deepEqual(receiptOffsets, [0, 50, 100]);
     assert.equal(detailCalls, 150);
+    assert.equal(batchCalls, 8, "150 receipts are fetched in 20-receipt batches");
+  });
+
+  it("falls back to per-receipt lookups when a batch request fails", async () => {
+    stubUpstream("batch-fail");
+
+    await client.getPromoDigest({ days: 30, minTimes: 2 });
+
+    assert.equal(batchCalls, 3, "the three 20-receipt batches were attempted");
+    assert.equal(
+      detailCalls,
+      50,
+      "every receipt in the window still got a per-receipt lookup"
+    );
+  });
+
+  it("scans catalog searches with the bonus filter", async () => {
+    let searchUrl = "";
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/mobile-services/product/search/v2")) {
+        searchUrl = url;
+        return new Response(
+          JSON.stringify({
+            products: [
+              {
+                webshopId: 111,
+                title: "Halfvolle melk",
+                currentPrice: 1.0,
+                priceBeforeBonus: 1.5,
+                isBonus: true,
+              },
+            ],
+            page: { totalElements: 1 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (body.operationName === "FetchPosReceiptsPage") {
+        return new Response(
+          JSON.stringify({
+            data: {
+              posReceiptsPage: {
+                pagination: { totalElements: 1 },
+                posReceipts: rows(0, 1, 2),
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (body.operationName === "FetchPosReceiptsDetailsBatch") {
+        const data: Record<string, any> = {};
+        for (const key of Object.keys(body.variables || {})) {
+          if (!key.startsWith("id")) continue;
+          data[`r${key.slice(2)}`] = {
+            total: { amount: 10 },
+            transaction: { dateTime: new Date().toISOString() },
+            products: [
+              {
+                name: "Halfvolle Melk",
+                quantity: 1,
+                amount: { amount: 1.5 },
+                price: { amount: 1.5 },
+              },
+            ],
+          };
+        }
+        return new Response(JSON.stringify({ data }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("unexpected request", { status: 500 });
+    };
+
+    const digest = await client.getPromoDigest({ days: 30, minTimes: 1 });
+
+    assert.ok(searchUrl.includes("bonus%3DBonus"), `bonus filter missing: ${searchUrl}`);
+    assert.equal(digest.offers.length, 1);
+    assert.equal(digest.offers[0].matchedProduct, "Halfvolle melk");
+    assert.equal(digest.offers[0].purchasedTimes, 1);
   });
 });

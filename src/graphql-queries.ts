@@ -49,6 +49,33 @@ const BASKET_PRODUCT_FIELDS = `
   }
 `;
 
+const RECEIPT_DETAIL_FIELDS = `
+      total {
+        amount
+      }
+      subtotalProducts {
+        amount {
+          amount
+        }
+      }
+      subtotalDiscount {
+        amount
+      }
+      transaction {
+        dateTime
+      }
+      products {
+        name
+        quantity
+        amount {
+          amount
+        }
+        price {
+          amount
+        }
+      }
+`;
+
 export const GRAPHQL_QUERIES = {
   FetchMember: `query FetchMember {
     member {
@@ -91,7 +118,6 @@ export const GRAPHQL_QUERIES = {
       slug
       active
       totalProductCount
-      topLevelImage
     }
   }`,
 
@@ -102,7 +128,6 @@ export const GRAPHQL_QUERIES = {
       slug
       active
       totalProductCount
-      children
     }
   }`,
 
@@ -220,32 +245,7 @@ export const GRAPHQL_QUERIES = {
   }`,
 
   FetchPosReceiptsDetails: `query FetchPosReceiptsDetails($id: String!) {
-    posReceiptDetails(id: $id) {
-      total {
-        amount
-      }
-      subtotalProducts {
-        amount {
-          amount
-        }
-      }
-      subtotalDiscount {
-        amount
-      }
-      transaction {
-        dateTime
-      }
-      products {
-        name
-        quantity
-        amount {
-          amount
-        }
-        price {
-          amount
-        }
-      }
-    }
+    posReceiptDetails(id: $id) {${RECEIPT_DETAIL_FIELDS}    }
   }`,
 
   FetchRecipes: `query FetchRecipes(
@@ -417,3 +417,19 @@ export const GRAPHQL_QUERIES = {
     }
   }`,
 } as const;
+
+/**
+ * One GraphQL document that resolves several receipts via aliases, so a receipt
+ * batch costs one upstream round trip instead of one per receipt.
+ */
+export function buildReceiptDetailsBatchQuery(count: number): string {
+  if (!Number.isInteger(count) || count < 1) {
+    throw new Error(`Receipt detail batch size must be a positive integer, got ${count}`);
+  }
+  const names = Array.from({ length: count }, (_, i) => i);
+  const variableDefs = names.map((i) => `$id${i}: String!`).join(", ");
+  const selections = names
+    .map((i) => `    r${i}: posReceiptDetails(id: $id${i}) {${RECEIPT_DETAIL_FIELDS}    }`)
+    .join("\n");
+  return `query FetchPosReceiptsDetailsBatch(${variableDefs}) {\n${selections}\n  }`;
+}

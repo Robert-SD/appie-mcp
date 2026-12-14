@@ -56,7 +56,9 @@ export async function getBonusGroupProducts(
   );
 
   const rawProducts = resp?.data?.bonusPromotions?.[0]?.products;
-  return Array.isArray(rawProducts) ? rawProducts.map(mapGraphqlProduct) : [];
+  return Array.isArray(rawProducts)
+    ? rawProducts.map((p: any) => mapGraphqlProduct(p))
+    : [];
 }
 
 export async function getPersonalBonus(t: AhTransport): Promise<any[]> {
