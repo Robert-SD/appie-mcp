@@ -222,7 +222,7 @@ export async function startHttpServer(
   const mcpPath = normalizePath(options.path);
   const sessionIdleMs = options.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
   const client = options.client ?? new AhClient();
-  const version = options.version ?? "0.5.0";
+  const version = options.version ?? "0.5.1";
   const log = options.log ?? ((msg: string) => process.stderr.write(`${msg}\n`));
 
   const sessions = new Map<string, SessionEntry>();
