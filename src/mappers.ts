@@ -1,6 +1,7 @@
 import { AhCountry, getCountryConfig } from "./country.js";
 import {
   AhProduct,
+  Category,
   ClearanceBargain,
   FavoriteList,
   MemberProfile,
@@ -9,6 +10,41 @@ import {
   ShoppingListItem,
   StoreInfo,
 } from "./types.js";
+
+/** Product list summaries are shortened to keep tool payloads small. */
+export const PRODUCT_SUMMARY_MAX_CHARS = 120;
+
+export function truncateSummary(text: string | undefined): string | undefined {
+  if (!text) return undefined;
+  if (text.length <= PRODUCT_SUMMARY_MAX_CHARS) return text;
+  return `${text.slice(0, PRODUCT_SUMMARY_MAX_CHARS).trimEnd()}…`;
+}
+
+type ImageLike = { url?: string; width?: number; height?: number };
+
+function pickImageUrl(images: ImageLike[] | undefined): string | undefined {
+  if (!Array.isArray(images)) return undefined;
+  let bestUrl: string | undefined;
+  let bestArea = -1;
+  for (const img of images) {
+    if (!img?.url) continue;
+    const area = (img.width ?? 0) * (img.height ?? 0);
+    if (area >= bestArea) {
+      bestArea = area;
+      bestUrl = img.url;
+    }
+  }
+  return bestUrl;
+}
+
+function toImageLikes(raw: any): ImageLike[] {
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  return list
+    .map((img: any) =>
+      typeof img === "string" ? { url: img } : img && typeof img.url === "string" ? img : null
+    )
+    .filter((img: ImageLike | null): img is ImageLike => img !== null);
+}
 
 /**
  * Parse a positive integer ID, optionally stripping a prefix such as `wi` or `R-R`.
@@ -49,11 +85,12 @@ export function mapProduct(raw: any): AhProduct {
       ? `wi${raw.webProductId}`
       : undefined,
     title: raw.title || raw.name || "",
-    summary:
+    summary: truncateSummary(
       raw.summary ||
-      raw.descriptionHighlights ||
-      raw.descriptionFull ||
-      raw.description,
+        raw.descriptionHighlights ||
+        raw.descriptionFull ||
+        raw.description
+    ),
     brand: raw.brand,
     price: {
       now: (isDiscounted ? current : (current ?? regular)) ?? 0,
@@ -69,7 +106,7 @@ export function mapProduct(raw: any): AhProduct {
     bonus: Boolean(raw.isBonus || raw.bonus || raw.shield?.bonus || isDiscounted),
     bonusMechanism: raw.bonusMechanism || raw.shield?.text,
     discountType: raw.discountType || raw.price?.discountType,
-    images: raw.images || (raw.image ? [raw.image] : []),
+    imageUrl: pickImageUrl(toImageLikes(raw.images ?? raw.image)),
     category: raw.mainCategory || raw.category || raw.taxonomy?.name,
     availableOnline: raw.availableOnline,
   };
@@ -91,27 +128,22 @@ export function mapGraphqlProduct(p: any): AhProduct {
   const bonusMechanism =
     p.priceV2?.discount?.description || tier?.mechanism || tier?.description;
 
-  const images = Array.isArray(p.imagePack)
+  const imageCandidates: ImageLike[] = Array.isArray(p.imagePack)
     ? p.imagePack
         .map((img: any) => {
           const variant = img?.large || img?.medium || img?.small;
           if (!variant) return null;
           if (typeof variant === "string") return { url: variant };
-          if (!variant.url) return null;
-          return {
-            url: variant.url,
-            ...(variant.width !== undefined ? { width: variant.width } : {}),
-            ...(variant.height !== undefined ? { height: variant.height } : {}),
-          };
+          return variant.url ? (variant as ImageLike) : null;
         })
-        .filter((img: any): img is { url: string; width?: number; height?: number } => Boolean(img))
+        .filter((img: ImageLike | null): img is ImageLike => img !== null)
     : [];
 
   return {
     id: Number(p.id) || p.id,
     webProductId: p.id !== undefined && p.id !== null ? `wi${p.id}` : undefined,
     title: p.title || "",
-    summary: p.summary || p.highlights || p.additionalInformation,
+    summary: truncateSummary(p.summary || p.highlights || p.additionalInformation),
     brand: p.brand,
     price: {
       now: (isDiscounted ? now : (now ?? was)) ?? 0,
@@ -122,7 +154,7 @@ export function mapGraphqlProduct(p: any): AhProduct {
     bonus: Boolean(isDiscounted || bonusMechanism || p.priceV2?.discount),
     bonusMechanism,
     discountType: p.priceV2?.discount?.promotionType,
-    images,
+    imageUrl: pickImageUrl(imageCandidates),
     category: p.category,
     availableOnline:
       p.availability?.isOrderable ??
@@ -250,23 +282,6 @@ export function mapReceiptDetails(details: any, transactionId: string): Receipt 
   };
 }
 
-function pickLargestRecipeImage(
-  images?: Array<{ url?: string; width?: number; height?: number }>
-): string | undefined {
-  if (!Array.isArray(images)) return undefined;
-  let bestUrl: string | undefined;
-  let bestArea = -1;
-  for (const img of images) {
-    if (!img?.url) continue;
-    const area = (img.width ?? 0) * (img.height ?? 0);
-    if (area >= bestArea) {
-      bestArea = area;
-      bestUrl = img.url;
-    }
-  }
-  return bestUrl;
-}
-
 function toRecipeUrl(
   webBase: string,
   href?: string | null,
@@ -290,7 +305,7 @@ export function mapRecipeSummary(raw: any, webBase: string): Recipe {
     prepTimeMinutes: raw.time?.cook ?? raw.time?.oven ?? undefined,
     ovenTimeMinutes: raw.time?.oven ?? undefined,
     waitTimeMinutes: raw.time?.wait ?? undefined,
-    imageUrl: pickLargestRecipeImage(raw.images),
+    imageUrl: pickImageUrl(raw.images),
     url: toRecipeUrl(webBase, undefined, raw.id, raw.slug),
     ingredients: [],
   };
@@ -308,7 +323,7 @@ export function mapRecipeDetails(
     prepTimeMinutes: data.cookTime ?? data.ovenTime ?? undefined,
     ovenTimeMinutes: data.ovenTime ?? undefined,
     waitTimeMinutes: data.waitTime ?? undefined,
-    imageUrl: pickLargestRecipeImage(data.images),
+    imageUrl: pickImageUrl(data.images),
     url: toRecipeUrl(webBase, data.href, data.id ?? fallbackId),
     instructions: Array.isArray(data.preparation?.steps)
       ? data.preparation.steps
@@ -331,6 +346,18 @@ export function mapRecipeDetails(
         unit: rawUnit || undefined,
       };
     }),
+  };
+}
+
+export function mapCategory(raw: any): Category {
+  return {
+    id: raw?.id,
+    name: raw?.name || "",
+    ...(raw?.slug !== undefined ? { slug: raw.slug } : {}),
+    ...(raw?.active !== undefined ? { active: raw.active } : {}),
+    ...(raw?.totalProductCount !== undefined
+      ? { totalProductCount: raw.totalProductCount }
+      : {}),
   };
 }
 

@@ -451,16 +451,28 @@ async function getCachedAnonymousToken(country?: AhCountry): Promise<string> {
   return anon.access_token;
 }
 
-export async function getValidAccessToken(country?: AhCountry): Promise<string> {
+export interface AccessContext {
+  accessToken: string;
+  /** Principal fingerprint source: the stored refresh or access token, or null when anonymous. */
+  principal: string | null;
+}
+
+/**
+ * Resolve the token to send plus the principal it belongs to, loading the token
+ * store once so callers (cache scoping) do not pay a second disk read.
+ */
+export async function getAccessContext(country?: AhCountry): Promise<AccessContext> {
   const resolved = resolveCountry(country);
   const tokens = await loadTokens(resolved);
   assertTokenCountryMatches(tokens, resolved, "use");
   let accessToken = tokens?.access_token;
+  const principal = tokens?.refresh_token || tokens?.access_token || null;
   const { token: refreshToken } = resolveRefreshToken(tokens);
 
   if (!accessToken && !refreshToken) {
     // If no user session is available, fallback to an anonymous token for search/browsing
-    return getCachedAnonymousToken(resolved);
+    const anon = await getCachedAnonymousToken(resolved);
+    return { accessToken: anon, principal: null };
   }
 
   let shouldRefresh = false;
@@ -489,12 +501,21 @@ export async function getValidAccessToken(country?: AhCountry): Promise<string> 
       }
       // If refresh failed and we have an existing token, attempt using it or fallback to anon
       if (!accessToken) {
-        return getCachedAnonymousToken(resolved);
+        const anon = await getCachedAnonymousToken(resolved);
+        return { accessToken: anon, principal: null };
       }
     }
   }
 
-  return accessToken || (await getCachedAnonymousToken(resolved));
+  if (!accessToken) {
+    const anon = await getCachedAnonymousToken(resolved);
+    return { accessToken: anon, principal: null };
+  }
+  return { accessToken, principal };
+}
+
+export async function getValidAccessToken(country?: AhCountry): Promise<string> {
+  return (await getAccessContext(country)).accessToken;
 }
 
 let stealthConfigured = false;

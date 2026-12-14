@@ -45,6 +45,14 @@ const GRAPHQL_CACHE_POLICIES: Record<string, CacheRule> = {
     ttl: CACHE_TTL.receiptDetail,
     shouldCache: (payload) => Boolean(payload?.data?.posReceiptDetails),
   },
+  FetchPosReceiptsDetailsBatch: {
+    ttl: CACHE_TTL.receiptDetail,
+    shouldCache: (payload) =>
+      !payload?.errors?.length &&
+      typeof payload?.data === "object" &&
+      payload.data !== null &&
+      Object.values(payload.data).some((value) => value != null),
+  },
   BargainItems: {
     ttl: CACHE_TTL.offers,
     // Missing/empty store clearance answers with null or errors; keep retryable.

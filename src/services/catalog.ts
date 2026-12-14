@@ -1,5 +1,6 @@
 import { GRAPHQL_QUERIES } from "../graphql-queries.js";
 import {
+  mapCategory,
   mapGraphqlProduct,
   mapProduct,
   parsePositiveIntId,
@@ -93,7 +94,8 @@ export async function getCategories(t: AhTransport): Promise<Category[]> {
     "FetchCategories",
     GRAPHQL_QUERIES.FetchCategories
   );
-  return resp?.data?.productTopLevelTaxonomies || [];
+  const raw = resp?.data?.productTopLevelTaxonomies;
+  return Array.isArray(raw) ? raw.map(mapCategory) : [];
 }
 
 export async function getSubCategories(
@@ -108,7 +110,9 @@ export async function getSubCategories(
   );
   const all = resp?.data?.productTaxonomyById;
   if (!Array.isArray(all)) return [];
-  return all.filter((item: any) => Number(item?.id) !== numericId);
+  return all
+    .filter((item: any) => Number(item?.id) !== numericId)
+    .map(mapCategory);
 }
 
 export async function getSearchSuggestions(

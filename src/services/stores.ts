@@ -13,7 +13,8 @@ export async function getProfile(t: AhTransport): Promise<MemberProfile> {
 
 export async function searchStores(
   t: AhTransport,
-  postalCodeOrCity?: string
+  postalCodeOrCity?: string,
+  limit: number = 20
 ): Promise<StoreInfo[]> {
   const trimmed = postalCodeOrCity?.trim();
   const isPostalCode = trimmed
@@ -23,11 +24,14 @@ export async function searchStores(
     isPostalCode && trimmed
       ? { postalCode: trimmed.replace(/\s+/g, "").toUpperCase() }
       : {};
-  const limit = isPostalCode ? 20 : 1500;
+  const resultLimit = Math.max(1, Math.trunc(limit));
+  // The upstream API has no city-name filter, so city searches scan the full
+  // store list and filter locally; the requested limit applies to returned rows.
+  const upstreamLimit = isPostalCode ? resultLimit : 1500;
 
   const resp = await t.graphql<{
     data?: { storesSearch?: { result?: any[] } };
-  }>("StoresSearch", GRAPHQL_QUERIES.StoresSearch, { filter, limit });
+  }>("StoresSearch", GRAPHQL_QUERIES.StoresSearch, { filter, limit: upstreamLimit });
 
   let stores = resp?.data?.storesSearch?.result || [];
   if (trimmed && !isPostalCode) {
@@ -39,7 +43,9 @@ export async function searchStores(
     );
   }
 
-  return stores.map((s: any) => mapStore(s, t.country));
+  return stores
+    .slice(0, resultLimit)
+    .map((s: any) => mapStore(s, t.country));
 }
 
 export async function getCart(t: AhTransport): Promise<CartSummary> {

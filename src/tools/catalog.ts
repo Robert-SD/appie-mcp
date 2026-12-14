@@ -9,7 +9,7 @@ export function registerCatalogTools(server: McpServer, c: AhClient): void {
     {
       title: "Search Albert Heijn Products",
       description:
-        "Search the Albert Heijn grocery catalog by keyword. Returns matching products with current prices, previous prices, active bonus discounts, unit prices, and web links. Results are cached for up to 30 minutes.",
+        "Search the Albert Heijn grocery catalog by keyword. Returns matching products with current prices, previous prices, active bonus discounts, unit prices, a single image URL, and short descriptions (first 120 characters). Results are cached for up to 30 minutes.",
       annotations: { readOnlyHint: true },
       inputSchema: z.object({
         query: z
@@ -53,7 +53,7 @@ export function registerCatalogTools(server: McpServer, c: AhClient): void {
     {
       title: "Get Albert Heijn Product Details",
       description:
-        "Get detailed information for a specific Albert Heijn product: description, nutritional values, allergens, unit sizes, and pricing. Product pages are cached for up to 24 hours.",
+        "Get detailed information for a specific Albert Heijn product: description (first 120 characters), allergens, unit sizes, pricing, and one image URL. Product pages are cached for up to 24 hours.",
       annotations: { readOnlyHint: true },
       inputSchema: z.object({
         product_id: z
@@ -85,7 +85,7 @@ export function registerCatalogTools(server: McpServer, c: AhClient): void {
     {
       title: "Get Albert Heijn Product Categories",
       description:
-        "Get top-level supermarket product shelves and categories (e.g. Aardappel/groente/fruit, Bakkerij, Zuivel). Cached for up to 24 hours.",
+        "Get top-level supermarket product shelves and categories (e.g. Aardappel/groente/fruit, Bakkerij, Zuivel): id, name, slug, active flag and product count. Cached for up to 24 hours.",
       annotations: { readOnlyHint: true },
       inputSchema: z.object({}),
     },
@@ -114,7 +114,7 @@ export function registerCatalogTools(server: McpServer, c: AhClient): void {
     {
       title: "Get Subcategories",
       description:
-        "Fetch child subcategories for a specific supermarket category ID. Cached for up to 24 hours.",
+        "Fetch child subcategories for a specific supermarket category ID: id, name, slug, active flag and product count. Cached for up to 24 hours.",
       annotations: { readOnlyHint: true },
       inputSchema: z.object({
         category_id: z

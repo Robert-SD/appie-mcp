@@ -1,9 +1,9 @@
 import {
   AhCountry,
   authFetch,
+  getAccessContext,
   getCountryConfig,
   getValidAccessToken,
-  loadTokens,
   resolveCountry,
 } from "./auth.js";
 import { CacheStats, TtlCache, cacheKey, getSharedCache } from "./cache.js";
@@ -60,9 +60,7 @@ export class AhClient {
    * Fingerprint of the principal in use so re-logins never serve another
    * account's cache, while ephemeral anonymous tokens stay stable across calls.
    */
-  private async authScope(): Promise<string> {
-    const tokens = await loadTokens(this.country);
-    const principal = tokens?.refresh_token || tokens?.access_token;
+  private authScope(principal: string | null): string {
     const scope = principal
       ? `${this.country}:${cacheKey("auth", [principal]).split(" ").pop()!}`
       : `${this.country}:anonymous`;
@@ -82,13 +80,13 @@ export class AhClient {
       return await this.performRequest<T>(endpoint, options);
     }
 
-    const token = await getValidAccessToken(this.country);
-    const scope = await this.authScope();
+    const session = await getAccessContext(this.country);
+    const scope = this.authScope(session.principal);
     const key = cacheKeyFor(this.baseUrl, endpoint, options, scope);
     return await this.cache.wrap<T>(
       key,
       policy.ttl,
-      () => this.performRequest<T>(endpoint, options, token),
+      () => this.performRequest<T>(endpoint, options, session.accessToken),
       policy.shouldCache
     );
   }
@@ -305,8 +303,10 @@ export class AhClient {
     recipes.getRecipeDetails(this.transport, recipeId);
 
   // 8. Store Locator & Cart
-  searchStores = (postalCodeOrCity?: string): Promise<StoreInfo[]> =>
-    stores.searchStores(this.transport, postalCodeOrCity);
+  searchStores = (
+    postalCodeOrCity?: string,
+    limit?: number
+  ): Promise<StoreInfo[]> => stores.searchStores(this.transport, postalCodeOrCity, limit);
 
   getCart = (): Promise<CartSummary> => stores.getCart(this.transport);
 

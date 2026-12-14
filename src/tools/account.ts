@@ -44,16 +44,23 @@ export function registerAccountTools(server: McpServer, c: AhClient): void {
     {
       title: "Search Albert Heijn Stores",
       description:
-        "Search nearby Albert Heijn stores by postal code or city name to check opening hours, distance, and facilities. Cached for up to 24 hours.",
+        "Search nearby Albert Heijn stores by postal code or city name to check opening hours, distance, and facilities. Returns at most `limit` stores. Cached for up to 24 hours.",
       annotations: { readOnlyHint: true },
       inputSchema: z.object({
         query: z
           .string()
           .optional()
           .describe("City name or postal code (e.g. 'Amsterdam', '1011NG', 'Antwerpen', or '2000')"),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .default(20)
+          .describe("Maximum number of stores to return (default 20)"),
       }),
     },
-    withJsonTool(({ query }) => c.searchStores(query))
+    withJsonTool(({ query, limit }) => c.searchStores(query, limit))
   );
 
   server.registerTool(

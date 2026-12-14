@@ -257,25 +257,37 @@ describe("client.ts - AhClient", () => {
       assert.equal(p3.webProductId, undefined);
     });
 
-    it("maps image arrays and single image objects", () => {
-      // Array of images
+    it("maps the largest product image to a single imageUrl", () => {
+      // Array of images: the largest by area wins, coordinates are dropped
       const p1 = client.mapProduct({
         id: 1,
-        images: [{ url: "https://img.ah.nl/1.jpg" }, { url: "https://img.ah.nl/2.jpg" }],
+        images: [
+          { url: "https://img.ah.nl/small.jpg", width: 200, height: 200 },
+          { url: "https://img.ah.nl/large.jpg", width: 800, height: 800 },
+        ],
       });
-      assert.equal(p1.images?.length, 2);
-      assert.equal(p1.images?.[0].url, "https://img.ah.nl/1.jpg");
+      assert.equal(p1.imageUrl, "https://img.ah.nl/large.jpg");
+      assert.equal((p1 as any).images, undefined);
 
       // Single image object
       const p2 = client.mapProduct({
         id: 2,
         image: { url: "https://img.ah.nl/single.jpg" },
       });
-      assert.deepEqual(p2.images, [{ url: "https://img.ah.nl/single.jpg" }]);
+      assert.equal(p2.imageUrl, "https://img.ah.nl/single.jpg");
 
       // No image
       const p3 = client.mapProduct({ id: 3 });
-      assert.deepEqual(p3.images, []);
+      assert.equal(p3.imageUrl, undefined);
+    });
+
+    it("truncates long product summaries to the payload budget", () => {
+      const longSummary = "x".repeat(400);
+      const product = client.mapProduct({ id: 9, summary: longSummary });
+
+      assert.ok(product.summary);
+      assert.ok(product.summary!.length <= 121);
+      assert.ok(product.summary!.endsWith("…"));
     });
 
     it("resolves category fallbacks: mainCategory > category > taxonomy.name", () => {
@@ -894,6 +906,29 @@ describe("client.ts - AhClient", () => {
       assert.deepEqual(capturedVariables, { filter: { postalCode: "1071AP" }, limit: 20 });
     });
 
+    it("searchStores slices city matches to the requested limit", async () => {
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              storesSearch: {
+                result: [
+                  { id: 1, name: "AH Dam", address: { city: "Amsterdam" } },
+                  { id: 2, name: "AH Leidseplein", address: { city: "Amsterdam" } },
+                  { id: 3, name: "AH Utrecht", address: { city: "Utrecht" } },
+                ],
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+
+      const stores = await client.searchStores("Amsterdam", 1);
+
+      assert.equal(stores.length, 1);
+      assert.equal(stores[0].id, 1);
+    });
+
     it("getProductAlternatives, getCategories, and getSubCategories query GraphQL", async () => {
       const operations: Array<{ op: string; vars: any }> = [];
       globalThis.fetch = async (_input, init) => {
@@ -1275,6 +1310,8 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
   let originalFetch: typeof globalThis.fetch;
   let receiptOffsets: number[];
   let detailCalls: number;
+  let batchCalls = 0;
+  let lastBatchQuery = "";
   let lastSearchUrl: string;
 
   function rows(offset: number, count: number, daysAgo: number): any[] {
@@ -1319,6 +1356,31 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
         );
       }
 
+      if (body.operationName === "FetchPosReceiptsDetailsBatch") {
+        batchCalls += 1;
+        lastBatchQuery = body.query;
+        const data: Record<string, any> = {};
+        for (const [key, value] of Object.entries(body.variables || {})) {
+          if (!key.startsWith("id")) continue;
+          detailCalls += 1;
+          const alias = `r${key.slice(2)}`;
+          data[alias] = {
+            total: { amount: 10 },
+            subtotalDiscount: { amount: 0 },
+            transaction: { dateTime: new Date().toISOString() },
+            products: [],
+          };
+          assert.ok(
+            body.query.includes(`${alias}: posReceiptDetails(id: $${key})`),
+            `batch query must alias ${alias}`
+          );
+        }
+        return new Response(JSON.stringify({ data }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
       detailCalls += 1;
       return new Response(
         JSON.stringify({
@@ -1343,6 +1405,8 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
     originalFetch = globalThis.fetch;
     receiptOffsets = [];
     detailCalls = 0;
+    batchCalls = 0;
+    lastBatchQuery = "";
     lastSearchUrl = "";
 
     saveTokens({
@@ -1387,7 +1451,9 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
     await client.getPromoDigest({ days: 30, minTimes: 2 });
 
     assert.deepEqual(receiptOffsets, [0, 50]);
-    assert.equal(detailCalls, 50, "only receipts inside the window cost a details call");
+    assert.equal(detailCalls, 50, "only receipts inside the window cost a details lookup");
+    assert.equal(batchCalls, 3, "50 receipts are fetched in 20-receipt batches");
+    assert.ok(lastBatchQuery.includes("r0: posReceiptDetails(id: $id0)"));
   });
 
   it("bounds the receipt walk at 150 receipts", async () => {
@@ -1397,5 +1463,6 @@ describe("client.ts - AhClient pagination: bonus offers and promo digest", () =>
 
     assert.deepEqual(receiptOffsets, [0, 50, 100]);
     assert.equal(detailCalls, 150);
+    assert.equal(batchCalls, 8, "150 receipts are fetched in 20-receipt batches");
   });
 });

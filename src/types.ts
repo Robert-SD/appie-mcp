@@ -36,7 +36,7 @@ export interface AhProduct {
   bonus?: boolean;
   bonusMechanism?: string;
   discountType?: string;
-  images?: Array<{ url: string; width?: number; height?: number }>;
+  imageUrl?: string;
   category?: string;
   url?: string;
   availableOnline?: boolean;
@@ -134,8 +134,6 @@ export interface Category {
   slug?: string;
   active?: boolean;
   totalProductCount?: number;
-  topLevelImage?: any;
-  children?: any;
 }
 
 export interface ClearanceBargain {

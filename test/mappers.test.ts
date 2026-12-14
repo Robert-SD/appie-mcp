@@ -2,11 +2,16 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { cacheKeyFor, cachePolicyFor } from "../src/cache-policy.js";
 import { mapWithConcurrency } from "../src/concurrency.js";
+import { buildReceiptDetailsBatchQuery } from "../src/graphql-queries.js";
 import {
+  mapCategory,
   mapGraphqlProduct,
+  mapProduct,
   mapStore,
   parsePositiveIntId,
+  truncateSummary,
 } from "../src/mappers.js";
+import { PRODUCT_SUMMARY_MAX_CHARS } from "../src/mappers.js";
 
 describe("mappers & pure helpers", () => {
   it("parsePositiveIntId strips optional prefixes and validates positive integers", () => {
@@ -17,7 +22,7 @@ describe("mappers & pure helpers", () => {
     assert.throws(() => parsePositiveIntId("abc", /^R-R/i, "recipe"), /Invalid recipe ID/);
   });
 
-  it("mapGraphqlProduct extracts string URLs and dimensions from imagePack objects", () => {
+  it("mapGraphqlProduct keeps the largest image as a single imageUrl", () => {
     const product = mapGraphqlProduct({
       id: "196825",
       title: "AH Halfvolle melk",
@@ -47,10 +52,63 @@ describe("mappers & pure helpers", () => {
     assert.equal(product.price.was, 1.39);
     assert.equal(product.unitPriceDescription, "€ 1.09 / l");
     assert.equal(product.bonus, true);
-    assert.deepEqual(product.images, [
-      { url: "https://static.ah.nl/large.jpg", width: 800, height: 800 },
-      { url: "https://static.ah.nl/string-fallback.jpg" },
-    ]);
+    assert.equal(product.imageUrl, "https://static.ah.nl/large.jpg");
+    assert.equal((product as any).images, undefined);
+  });
+
+  it("mapProduct keeps only the largest image URL", () => {
+    const product = mapProduct({
+      id: 1,
+      title: "AH Melk",
+      images: [
+        { url: "https://static.ah.nl/small.jpg", width: 200, height: 200 },
+        { url: "https://static.ah.nl/large.jpg", width: 800, height: 800 },
+        { url: "https://static.ah.nl/no-dimensions.jpg" },
+      ],
+    });
+
+    assert.equal(product.imageUrl, "https://static.ah.nl/large.jpg");
+    assert.equal((product as any).images, undefined);
+  });
+
+  it("truncateSummary caps product summaries at the configured length", () => {
+    const long = "a".repeat(PRODUCT_SUMMARY_MAX_CHARS + 40);
+    const truncated = truncateSummary(long)!;
+
+    assert.equal(truncated.length, PRODUCT_SUMMARY_MAX_CHARS + 1);
+    assert.ok(truncated.endsWith("…"));
+    assert.equal(truncateSummary("short"), "short");
+    assert.equal(truncateSummary(undefined), undefined);
+  });
+
+  it("mapCategory keeps only the slim category fields that are present", () => {
+    const category = mapCategory({
+      id: 7,
+      name: "Zuivel",
+      slug: "zuivel",
+      active: true,
+      totalProductCount: 120,
+      topLevelImage: { url: "https://static.ah.nl/huge-blob.jpg" },
+      children: [{ id: 8, name: "Melk" }],
+    });
+
+    assert.deepEqual(category, {
+      id: 7,
+      name: "Zuivel",
+      slug: "zuivel",
+      active: true,
+      totalProductCount: 120,
+    });
+    assert.deepEqual(mapCategory({ id: 9, name: "Brood" }), { id: 9, name: "Brood" });
+  });
+
+  it("buildReceiptDetailsBatchQuery aliases one receipt field per id variable", () => {
+    const query = buildReceiptDetailsBatchQuery(2);
+
+    assert.ok(query.startsWith("query FetchPosReceiptsDetailsBatch($id0: String!, $id1: String!)"));
+    assert.ok(query.includes("r0: posReceiptDetails(id: $id0)"));
+    assert.ok(query.includes("r1: posReceiptDetails(id: $id1)"));
+    assert.equal((query.match(/posReceiptDetails\(/g) || []).length, 2);
   });
 
   it("mapStore formats street house numbers and service codes cleanly", () => {
@@ -93,6 +151,12 @@ describe("mappers & pure helpers", () => {
       cachePolicyFor("/graphql", {
         method: "POST",
         body: { operationName: "FetchProductDetails" },
+      })
+    );
+    assert.ok(
+      cachePolicyFor("/graphql", {
+        method: "POST",
+        body: { operationName: "FetchPosReceiptsDetailsBatch" },
       })
     );
     assert.equal(

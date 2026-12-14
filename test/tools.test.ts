@@ -330,6 +330,31 @@ describe("tools.test.ts - McpServer and Tool Registrations", () => {
       assert.equal(schema.safeParse({ category_id: "123" }).success, true);
       assert.equal(schema.safeParse({}).success, false);
     });
+
+    it("validates ah_search_stores limit bounds and default", () => {
+      const server = createServer();
+      const schema = (server as any)._registeredTools["ah_search_stores"].inputSchema;
+
+      const parsed = schema.safeParse({});
+      assert.equal(parsed.success, true);
+      if (parsed.success) {
+        assert.equal(parsed.data.limit, 20);
+      }
+      assert.equal(schema.safeParse({ query: "Amsterdam", limit: 100 }).success, true);
+      assert.equal(schema.safeParse({ limit: 0 }).success, false);
+      assert.equal(schema.safeParse({ limit: 101 }).success, false);
+    });
+  });
+
+  describe("tool output formatting", () => {
+    it("returns compact JSON without pretty-print whitespace", async () => {
+      const { withJsonTool } = await import("../src/tools/helpers.js");
+      const handler = withJsonTool(async () => ({ items: [{ id: 1, name: "Melk" }] }));
+
+      const formatted = await handler({});
+
+      assert.equal(formatted.content[0].text, '{"items":[{"id":1,"name":"Melk"}]}');
+    });
   });
 
   describe("toolError formatting", () => {
