@@ -1,3 +1,5 @@
+import type { AhCountry } from "../country.js";
+
 export interface RequestOptions {
   method?: string;
   body?: any;
@@ -13,6 +15,7 @@ export interface GraphqlOptions {
 }
 
 export interface AhTransport {
+  readonly country?: AhCountry;
   request<T = any>(endpoint: string, options?: RequestOptions): Promise<T>;
   graphql<T = any>(
     operationName: string,

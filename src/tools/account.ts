@@ -18,6 +18,7 @@ export function registerAccountTools(server: McpServer, c: AhClient): void {
       return {
         status: "authenticated",
         authenticated: true,
+        country: c.country,
         name: profile.name,
         email: profile.email,
         bonus_card: profile.bonusCardNumber,
@@ -49,7 +50,7 @@ export function registerAccountTools(server: McpServer, c: AhClient): void {
         query: z
           .string()
           .optional()
-          .describe("Dutch city name or postal code (e.g. 'Amsterdam' or '1011NG')"),
+          .describe("City name or postal code (e.g. 'Amsterdam', '1011NG', 'Antwerpen', or '2000')"),
       }),
     },
     withJsonTool(({ query }) => c.searchStores(query))

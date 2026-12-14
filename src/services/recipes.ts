@@ -1,3 +1,4 @@
+import { getCountryConfig } from "../country.js";
 import { GRAPHQL_QUERIES } from "../graphql-queries.js";
 import {
   mapRecipeDetails,
@@ -39,7 +40,8 @@ export async function searchRecipes(
     );
   }
 
-  return rawList.map(mapRecipeSummary);
+  const webBase = getCountryConfig(t.country).webBase;
+  return rawList.map((item) => mapRecipeSummary(item, webBase));
 }
 
 export async function getRecipeDetails(
@@ -68,5 +70,6 @@ export async function getRecipeDetails(
     );
   }
 
-  return mapRecipeDetails(data, numericId);
+  const webBase = getCountryConfig(t.country).webBase;
+  return mapRecipeDetails(data, numericId, webBase);
 }

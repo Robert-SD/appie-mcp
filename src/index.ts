@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as dotenv from "dotenv";
-import { runCliCommand } from "./cli.js";
+import { parseCountry, setActiveCountry } from "./auth.js";
+import { runCliCommand, splitGlobalFlags } from "./cli.js";
 import { AhClient } from "./client.js";
 import { resolveHttpConfigFromEnv, startHttpServer } from "./http.js";
 import { registerAccountTools } from "./tools/account.js";
@@ -34,10 +35,9 @@ function loadPackageVersion(): string {
 }
 
 const SERVER_VERSION = loadPackageVersion();
-const client = new AhClient();
 
 export function createServer(customClient?: AhClient): McpServer {
-  const c = customClient || client;
+  const c = customClient || new AhClient();
   const server = new McpServer({
     name: "appie-mcp",
     version: SERVER_VERSION,
@@ -74,13 +74,13 @@ function isHttpMode(args: string[]): boolean {
   return env === "http" || env === "streamable-http";
 }
 
-async function startStdioServer(): Promise<void> {
-  const server = createServer();
+async function startStdioServer(client: AhClient): Promise<void> {
+  const server = createServer(client);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }
 
-async function startStreamableHttp(args: string[]): Promise<void> {
+async function startStreamableHttp(args: string[], client: AhClient): Promise<void> {
   const portRaw = readFlag(args, "port");
   const port = portRaw !== undefined ? Number.parseInt(portRaw, 10) : undefined;
   const host = readFlag(args, "host");
@@ -102,7 +102,7 @@ async function startStreamableHttp(args: string[]): Promise<void> {
   });
 
   process.stderr.write(
-    `appie-mcp Streamable HTTP listening on ${running.url} (health: ${running.healthUrl})\n`
+    `appie-mcp [${client.country}] Streamable HTTP listening on ${running.url} (health: ${running.healthUrl})\n`
   );
 
   let shuttingDown = false;
@@ -118,14 +118,19 @@ async function startStreamableHttp(args: string[]): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
+  const { countryFlag, rest: args } = splitGlobalFlags(process.argv.slice(2));
+  if (countryFlag !== undefined) {
+    setActiveCountry(parseCountry(countryFlag));
+  }
+
+  const client = new AhClient();
   const handled = await runCliCommand(args, client);
   if (handled) return;
 
   if (isHttpMode(args)) {
-    await startStreamableHttp(args);
+    await startStreamableHttp(args, client);
   } else {
-    await startStdioServer();
+    await startStdioServer(client);
   }
 }
 

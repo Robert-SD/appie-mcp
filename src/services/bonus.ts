@@ -118,7 +118,7 @@ export async function activatePersonalBonus(
   bonusCardNumber: string,
   selectedBonusIds: number[]
 ): Promise<any> {
-  const res = await t.request<any>("https://api.ah.nl/handscanner/v1/bonuses", {
+  const res = await t.request<any>("/handscanner/v1/bonuses", {
     method: "PATCH",
     body: {
       bonusCardNumber,

@@ -1,3 +1,5 @@
+import type { AhCountry } from "./country.js";
+
 export interface TokensData {
   access_token: string;
   refresh_token?: string;
@@ -5,6 +7,7 @@ export interface TokensData {
   token_type?: string;
   saved_at?: string;
   is_anonymous?: boolean;
+  country?: AhCountry;
 }
 
 export interface MemberProfile {

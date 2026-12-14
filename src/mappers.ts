@@ -1,3 +1,4 @@
+import { AhCountry, getCountryConfig } from "./country.js";
 import {
   AhProduct,
   ClearanceBargain,
@@ -267,20 +268,21 @@ function pickLargestRecipeImage(
 }
 
 function toRecipeUrl(
+  webBase: string,
   href?: string | null,
   id?: number | string,
   slug?: string | null
 ): string | undefined {
   if (href) {
-    return href.startsWith("http") ? href : `https://www.ah.nl${href}`;
+    return href.startsWith("http") ? href : `${webBase}${href}`;
   }
   if (id !== undefined && id !== null && slug) {
-    return `https://www.ah.nl/allerhande/recept/R-R${id}/${slug}`;
+    return `${webBase}/allerhande/recept/R-R${id}/${slug}`;
   }
   return undefined;
 }
 
-export function mapRecipeSummary(raw: any): Recipe {
+export function mapRecipeSummary(raw: any, webBase: string): Recipe {
   return {
     id: raw.id,
     title: raw.title,
@@ -289,12 +291,16 @@ export function mapRecipeSummary(raw: any): Recipe {
     ovenTimeMinutes: raw.time?.oven ?? undefined,
     waitTimeMinutes: raw.time?.wait ?? undefined,
     imageUrl: pickLargestRecipeImage(raw.images),
-    url: toRecipeUrl(undefined, raw.id, raw.slug),
+    url: toRecipeUrl(webBase, undefined, raw.id, raw.slug),
     ingredients: [],
   };
 }
 
-export function mapRecipeDetails(data: any, fallbackId: number): Recipe {
+export function mapRecipeDetails(
+  data: any,
+  fallbackId: number,
+  webBase: string
+): Recipe {
   return {
     id: data.id ?? fallbackId,
     title: data.title,
@@ -303,7 +309,7 @@ export function mapRecipeDetails(data: any, fallbackId: number): Recipe {
     ovenTimeMinutes: data.ovenTime ?? undefined,
     waitTimeMinutes: data.waitTime ?? undefined,
     imageUrl: pickLargestRecipeImage(data.images),
-    url: toRecipeUrl(data.href, data.id ?? fallbackId),
+    url: toRecipeUrl(webBase, data.href, data.id ?? fallbackId),
     instructions: Array.isArray(data.preparation?.steps)
       ? data.preparation.steps
       : [],
@@ -328,21 +334,25 @@ export function mapRecipeDetails(data: any, fallbackId: number): Recipe {
   };
 }
 
-export function isStoreOpenNow(openingDays: any): boolean | undefined {
+export function isStoreOpenNow(
+  openingDays: any,
+  timeZone: string = getCountryConfig().timeZone,
+  locale: string = getCountryConfig().locale
+): boolean | undefined {
   if (!Array.isArray(openingDays) || openingDays.length === 0) return undefined;
   const flatDays = Array.isArray(openingDays[0]) ? openingDays[0] : openingDays;
   if (!Array.isArray(flatDays) || flatDays.length === 0) return undefined;
 
   const now = new Date();
   const enParts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/Amsterdam",
+    timeZone,
     weekday: "long",
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
   }).formatToParts(now);
-  const nlWeekday = new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
+  const localWeekday = new Intl.DateTimeFormat(locale, {
+    timeZone,
     weekday: "long",
   })
     .format(now)
@@ -355,7 +365,7 @@ export function isStoreOpenNow(openingDays: any): boolean | undefined {
 
   const today = flatDays.find((d: any) => {
     const name = String(d?.dayName || "").toUpperCase();
-    return name === enWeekday || name === nlWeekday;
+    return name === enWeekday || name === localWeekday;
   });
   const openFrom = today?.openingHour?.openFrom;
   const openUntil = today?.openingHour?.openUntil;
@@ -363,7 +373,8 @@ export function isStoreOpenNow(openingDays: any): boolean | undefined {
   return hhmm >= openFrom && hhmm < openUntil;
 }
 
-export function mapStore(s: any): StoreInfo {
+export function mapStore(s: any, country?: AhCountry): StoreInfo {
+  const cfg = getCountryConfig(country);
   const addr = s.address || {};
   const house = [addr.houseNumber, addr.houseNumberExtra]
     .filter(Boolean)
@@ -376,7 +387,7 @@ export function mapStore(s: any): StoreInfo {
     postalCode: addr.postalCode || s.postalCode,
     city: addr.city || s.city,
     distanceKm: s.distance,
-    isOpenNow: isStoreOpenNow(s.openingDays) ?? s.isOpenNow,
+    isOpenNow: isStoreOpenNow(s.openingDays, cfg.timeZone, cfg.locale) ?? s.isOpenNow,
     facilities: Array.isArray(s.services)
       ? s.services
           .map((svc: any) => svc.code || svc.description)

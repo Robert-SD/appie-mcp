@@ -18,9 +18,9 @@ export async function getShoppingList(t: AhTransport): Promise<ShoppingList> {
       try {
         const profile = await getProfile(t);
         if (profile.bonusCardNumber) {
-          const data = await t.request<any>(
-            `https://api.ah.nl/handscanner/v1/lists?bonusCardNumber=${profile.bonusCardNumber}`
-          );
+          const data = await t.request<any>("/handscanner/v1/lists", {
+            query: { bonusCardNumber: profile.bonusCardNumber },
+          });
           const list = (data.lists || [])[0] || {};
           const items = mapShoppingListItems(list.items || []);
           return {

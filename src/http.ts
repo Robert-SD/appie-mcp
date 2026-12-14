@@ -378,6 +378,7 @@ export async function startHttpServer(
               status: "ok",
               server: "appie-mcp",
               version,
+              country: client.country,
               transport: "streamable-http",
               sessions: sessions.size,
               cache: client.cacheStats(),

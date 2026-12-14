@@ -39,7 +39,7 @@ export async function searchStores(
     );
   }
 
-  return stores.map(mapStore);
+  return stores.map((s: any) => mapStore(s, t.country));
 }
 
 export async function getCart(t: AhTransport): Promise<CartSummary> {

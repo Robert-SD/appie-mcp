@@ -1,4 +1,11 @@
-import { AUTH_CONFIG, authFetch, getValidAccessToken, loadTokens } from "./auth.js";
+import {
+  AhCountry,
+  authFetch,
+  getCountryConfig,
+  getValidAccessToken,
+  loadTokens,
+  resolveCountry,
+} from "./auth.js";
 import { CacheStats, TtlCache, cacheKey, getSharedCache } from "./cache.js";
 import { CACHE_TTL, cacheKeyFor, cachePolicyFor } from "./cache-policy.js";
 import { mapProduct } from "./mappers.js";
@@ -26,15 +33,18 @@ import {
 export { CACHE_TTL };
 
 export class AhClient {
+  readonly country: AhCountry;
   private readonly baseUrl: string;
   private readonly cache: TtlCache;
   private lastAuthScope: string | null = null;
   private readonly transport: AhTransport;
 
-  constructor(baseUrl: string = AUTH_CONFIG.api_base, cache?: TtlCache) {
-    this.baseUrl = baseUrl;
+  constructor(baseUrl?: string, cache?: TtlCache, country?: AhCountry) {
+    this.country = resolveCountry(country);
+    this.baseUrl = baseUrl ?? getCountryConfig(this.country).apiBase;
     this.cache = cache ?? getSharedCache();
     this.transport = {
+      country: this.country,
       request: (endpoint, options) => this.request(endpoint, options),
       graphql: (operationName, query, variables, options) =>
         this.graphql(operationName, query, variables, options),
@@ -51,11 +61,11 @@ export class AhClient {
    * account's cache, while ephemeral anonymous tokens stay stable across calls.
    */
   private async authScope(): Promise<string> {
-    const tokens = await loadTokens();
+    const tokens = await loadTokens(this.country);
     const principal = tokens?.refresh_token || tokens?.access_token;
     const scope = principal
-      ? cacheKey("auth", [principal]).split(" ").pop()!
-      : "anonymous";
+      ? `${this.country}:${cacheKey("auth", [principal]).split(" ").pop()!}`
+      : `${this.country}:anonymous`;
     if (this.lastAuthScope !== null && this.lastAuthScope !== scope) {
       this.cache.clear();
     }
@@ -72,7 +82,7 @@ export class AhClient {
       return await this.performRequest<T>(endpoint, options);
     }
 
-    const token = await getValidAccessToken();
+    const token = await getValidAccessToken(this.country);
     const scope = await this.authScope();
     const key = cacheKeyFor(this.baseUrl, endpoint, options, scope);
     return await this.cache.wrap<T>(
@@ -88,7 +98,7 @@ export class AhClient {
     options: RequestOptions = {},
     token?: string
   ): Promise<T> {
-    const authToken = token ?? (await getValidAccessToken());
+    const authToken = token ?? (await getValidAccessToken(this.country));
     const method = options.method || "GET";
 
     let urlStr = endpoint.startsWith("http")
@@ -131,6 +141,7 @@ export class AhClient {
       method,
       headers,
       body: bodyStr,
+      country: this.country,
     });
 
     if (!resp.ok) {

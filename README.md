@@ -173,6 +173,44 @@ Add this to your `claude_desktop_config.json`:
 
 ---
 
+## 🇧🇪 Belgium (`ah.be`) Support
+
+By default `appie-mcp` targets Albert Heijn Netherlands (`NL` / `ah.nl`). To use **Albert Heijn Belgium (`BE` / `ah.be`)**, pass `--country be` or set `APPIE_COUNTRY=BE` (legacy alias: `AH_COUNTRY=BE`):
+
+```bash
+# Authenticate against login.ah.be (uses appie-be-android)
+npx appie-mcp login --country be
+
+# Verify Belgian API connectivity
+npx appie-mcp status --country be
+
+# Run the MCP server in Belgium mode (stdio or HTTP)
+APPIE_COUNTRY=BE npx appie-mcp
+npx appie-mcp http --country be
+```
+
+In Claude Desktop, you can run Belgium alongside (or instead of) the Netherlands by passing `APPIE_COUNTRY` in `env`:
+
+```json
+{
+  "mcpServers": {
+    "appie-be": {
+      "command": "node",
+      "args": ["/path/to/appie-mcp/dist/index.js"],
+      "env": {
+        "APPIE_COUNTRY": "BE"
+      }
+    }
+  }
+}
+```
+
+* **Separate credentials:** Belgian tokens are stored in `~/.config/appie-mcp/tokens-be.json` (and use a separate browser login profile) by default so NL and BE sessions coexist cleanly. Override with `APPIE_TOKENS_FILE` if needed. For `HttpTokenStore` / `APPIE_TOKEN_STORE_URL`, include `{country}` in the URL (e.g. `https://tokens.example/{country}`) to isolate sessions; requests also include an `X-Appie-Country` header (`NL` or `BE`).
+* **Regional routing:** Belgium mode uses `https://login.ah.be`, `https://api.ah.be`, `https://www.ah.be`, `clientId: appie-be-android`, `X-Application: AHBEWEBSHOP`, and `X-Accept-Language: nl-BE`.
+* **Known upstream quirk:** Albert Heijn's GraphQL `storesSearch` endpoint currently only returns Dutch stores even when queried against `api.ah.be` with Belgian headers. Product catalog, pricing, categories, bonus offers, recipes, and account endpoints all reflect the Belgian storefront.
+
+---
+
 ## 🔒 Safety & Guardrails
 * **No Automatic Checkout:** The server does not handle payment, credit cards, or final order submission. All purchases and checkout actions remain strictly human-in-the-loop.
 * **Pluggable Token Storage:** For headless or containerized environments, custom implementations of `TokenStore` (`FileTokenStore`, `MemoryTokenStore`, `HttpTokenStore`, or custom backends) can be plugged in via `setTokenStore()`.

@@ -4,6 +4,12 @@ import * as path from "node:path";
 import * as readline from "node:readline/promises";
 import { exec } from "node:child_process";
 import * as https from "node:https";
+import {
+  AhCountry,
+  COUNTRY_CONFIGS,
+  getCountryConfig,
+  resolveCountry,
+} from "./country.js";
 import { TokensData } from "./types.js";
 import {
   AhAuthError,
@@ -23,26 +29,33 @@ import {
 } from "./token-store.js";
 
 export * from "./token-store.js";
+export * from "./country.js";
 
+/**
+ * @deprecated Albert Heijn Netherlands constants, kept for backwards compatibility.
+ * Country-specific values live in {@link COUNTRY_CONFIGS}; read those instead so
+ * Belgium deployments cannot accidentally resolve Dutch defaults.
+ */
 export const AUTH_CONFIG = {
-  domain: "login.ah.nl",
-  api_base: "https://api.ah.nl",
-  client_id: "appie-android",
-  redirect_uri: "appie://login-exit",
-  user_agent: "Appie/9.47.3",
-  client_name: "Appie",
-  client_version: "9.47.3",
+  domain: COUNTRY_CONFIGS.NL.domain,
+  api_base: COUNTRY_CONFIGS.NL.apiBase,
+  client_id: COUNTRY_CONFIGS.NL.clientId,
+  redirect_uri: COUNTRY_CONFIGS.NL.redirectUri,
+  user_agent: COUNTRY_CONFIGS.NL.userAgent,
+  client_name: COUNTRY_CONFIGS.NL.clientName,
+  client_version: COUNTRY_CONFIGS.NL.clientVersion,
   application: "NL",
-  locale: "nl-NL",
+  locale: COUNTRY_CONFIGS.NL.locale,
 } as const;
 
-export function buildAuthorizeUrl(): string {
+export function buildAuthorizeUrl(country?: AhCountry): string {
+  const cfg = getCountryConfig(country);
   const params = new URLSearchParams({
-    client_id: AUTH_CONFIG.client_id,
-    redirect_uri: AUTH_CONFIG.redirect_uri,
+    client_id: cfg.clientId,
+    redirect_uri: cfg.redirectUri,
     response_type: "code",
   });
-  return `https://${AUTH_CONFIG.domain}/secure/oauth/authorize?${params.toString()}`;
+  return `https://${cfg.domain}/secure/oauth/authorize?${params.toString()}`;
 }
 
 /**
@@ -50,19 +63,26 @@ export function buildAuthorizeUrl(): string {
  */
 export async function authFetch(
   urlStr: string,
-  options: { method: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }
+  options: {
+    method: string;
+    headers?: Record<string, string>;
+    body?: string;
+    signal?: AbortSignal;
+    country?: AhCountry;
+  }
 ): Promise<{ ok: boolean; status: number; text: () => Promise<string>; json: () => Promise<any> }> {
   if (options.signal?.aborted) {
     throw options.signal.reason || new Error("The operation was aborted");
   }
 
+  const cfg = getCountryConfig(options.country);
   let lastErr: any = null;
   const mergedHeaders: Record<string, string> = {
-    "User-Agent": AUTH_CONFIG.user_agent,
-    "X-ClientName": AUTH_CONFIG.client_name,
-    "X-ClientVersion": AUTH_CONFIG.client_version,
-    "X-Application": "AHWEBSHOP",
-    "X-Accept-Language": AUTH_CONFIG.locale,
+    "User-Agent": cfg.userAgent,
+    "X-ClientName": cfg.clientName,
+    "X-ClientVersion": cfg.clientVersion,
+    "X-Application": cfg.application,
+    "X-Accept-Language": cfg.locale,
     "Deliver-Errors-In-Json": "true",
     ...(options.headers || {}),
   };
@@ -204,8 +224,9 @@ export async function authFetch(
 
 export async function exchangeCode(
   codeOrUrl: string,
-  opts: { save?: boolean } = {}
+  opts: { save?: boolean; country?: AhCountry } = {}
 ): Promise<TokensData> {
+  const cfg = getCountryConfig(opts.country);
   let code = codeOrUrl.trim();
   if (code.startsWith("appie://") || code.includes("?")) {
     try {
@@ -217,9 +238,9 @@ export async function exchangeCode(
     }
   }
 
-  const tokenUrl = `${AUTH_CONFIG.api_base}/mobile-auth/v1/auth/token`;
+  const tokenUrl = `${cfg.apiBase}/mobile-auth/v1/auth/token`;
   const payload = {
-    clientId: AUTH_CONFIG.client_id,
+    clientId: cfg.clientId,
     code,
   };
 
@@ -227,6 +248,7 @@ export async function exchangeCode(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    country: cfg.country,
   });
 
   if (!resp.ok) {
@@ -240,24 +262,59 @@ export async function exchangeCode(
   const tokens = (await resp.json()) as TokensData;
   tokens.saved_at = new Date().toISOString();
   tokens.is_anonymous = false;
+  tokens.country = cfg.country;
 
   if (opts.save) {
-    await saveTokens(tokens);
+    await saveTokens(tokens, cfg.country);
   }
 
   return tokens;
 }
 
-let inflightRefresh: Promise<TokensData> | null = null;
+const inflightRefreshes = new Map<AhCountry, Promise<TokensData>>();
 
-export async function refreshTokens(existing?: TokensData): Promise<TokensData> {
+function assertTokenCountryMatches(
+  tokens: TokensData | null | undefined,
+  expectedCountry: AhCountry,
+  action: "use" | "refresh"
+): void {
+  if (!tokens || (!tokens.access_token && !tokens.refresh_token)) {
+    return;
+  }
+  const tokenCountry = tokens.country ? resolveCountry(tokens.country) : "NL";
+  if (tokenCountry !== expectedCountry) {
+    const tokenDesc = tokens.country ? `a ${tokenCountry}` : "an untagged (legacy NL)";
+    throw new AhAuthError(
+      "COUNTRY_MISMATCH",
+      `Refusing to ${action} ${tokenDesc} token as ${expectedCountry}. Run ` +
+        `'appie-mcp login${expectedCountry === "BE" ? " --country be" : ""}' to authenticate for ${expectedCountry}.`
+    );
+  }
+}
+
+export async function refreshTokens(
+  existing?: TokensData,
+  opts: { country?: AhCountry } = {}
+): Promise<TokensData> {
   const store = getTokenStore();
-  const initialTokens = existing || (await loadTokens());
+  const requestedCountry = opts.country ? resolveCountry(opts.country) : undefined;
+  const expectedCountry = existing ? requestedCountry : resolveCountry(opts.country);
+  const initialTokens = existing || (await loadTokens(expectedCountry));
   const initialRefreshToken = initialTokens?.refresh_token;
   const initialSavedAt = initialTokens?.saved_at;
+  const initialCountry = initialTokens?.country ? resolveCountry(initialTokens.country) : undefined;
+
+  // A token file tagged with another country would refresh against one host while
+  // saving into the other country's file, so refuse instead of guessing.
+  if (expectedCountry) {
+    assertTokenCountryMatches(initialTokens, expectedCountry, "refresh");
+  }
+
+  const cfg = getCountryConfig(expectedCountry ?? initialCountry);
 
   const doRefresh = async (ctx?: { waited?: boolean }): Promise<TokensData> => {
-    const tokens = (await loadTokens()) || initialTokens || null;
+    const tokens = (await loadTokens(cfg.country)) || initialTokens || null;
+    assertTokenCountryMatches(tokens, cfg.country, "refresh");
     const { token: rToken } = resolveRefreshToken(tokens);
 
     // Coalesce concurrent refreshes: if another process refreshed the token
@@ -276,16 +333,16 @@ export async function refreshTokens(existing?: TokensData): Promise<TokensData> 
     if (!rToken) {
       throw new AhAuthError(
         "MISSING_REFRESH_TOKEN",
-        `No Albert Heijn refresh_token is available (nothing in ${getTokensFilePath()} and no ` +
-          `${TOKENS_FILE_ENV_VAR}/${LEGACY_TOKENS_FILE_ENV_VAR} is set). Run 'appie-mcp login' to authenticate.`
+        `No Albert Heijn refresh_token is available (nothing in ${getTokensFilePath(cfg.country)} and no ` +
+          `${TOKENS_FILE_ENV_VAR}/${LEGACY_TOKENS_FILE_ENV_VAR} is set). Run 'appie-mcp login${cfg.country === "BE" ? " --country be" : ""}' to authenticate.`
       );
     }
 
-    await assertTokensPathWritable();
+    await assertTokensPathWritable(cfg.country);
 
-    const tokenUrl = `${AUTH_CONFIG.api_base}/mobile-auth/v1/auth/token/refresh`;
+    const tokenUrl = `${cfg.apiBase}/mobile-auth/v1/auth/token/refresh`;
     const payload = {
-      clientId: AUTH_CONFIG.client_id,
+      clientId: cfg.clientId,
       refreshToken: rToken,
     };
 
@@ -294,6 +351,7 @@ export async function refreshTokens(existing?: TokensData): Promise<TokensData> 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(8000),
+      country: cfg.country,
     });
 
     if (!resp.ok) {
@@ -307,36 +365,42 @@ export async function refreshTokens(existing?: TokensData): Promise<TokensData> 
     const refreshed = (await resp.json()) as TokensData;
     refreshed.saved_at = new Date().toISOString();
     refreshed.is_anonymous = false;
+    refreshed.country = cfg.country;
 
     // Preserve refresh token if the response omitted a rotated token
     if (!refreshed.refresh_token) {
       refreshed.refresh_token = rToken;
     }
 
-    await saveTokens(refreshed);
+    await saveTokens(refreshed, cfg.country);
     return refreshed;
   };
 
   if (store.withLock) {
-    return await store.withLock(doRefresh);
+    return await store.withLock(doRefresh, cfg.country);
   }
 
-  if (!inflightRefresh) {
-    inflightRefresh = doRefresh().finally(() => {
-      inflightRefresh = null;
-    });
+  const pending = inflightRefreshes.get(cfg.country);
+  if (pending) {
+    return await pending;
   }
-  return await inflightRefresh;
+  const started = doRefresh().finally(() => {
+    inflightRefreshes.delete(cfg.country);
+  });
+  inflightRefreshes.set(cfg.country, started);
+  return await started;
 }
 
-export async function getAnonymousToken(): Promise<TokensData> {
-  const tokenUrl = `${AUTH_CONFIG.api_base}/mobile-auth/v1/auth/token/anonymous`;
-  const payload = { clientId: AUTH_CONFIG.client_id };
+export async function getAnonymousToken(country?: AhCountry): Promise<TokensData> {
+  const cfg = getCountryConfig(country);
+  const tokenUrl = `${cfg.apiBase}/mobile-auth/v1/auth/token/anonymous`;
+  const payload = { clientId: cfg.clientId };
 
   const resp = await authFetch(tokenUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    country: cfg.country,
   });
 
   if (!resp.ok) {
@@ -350,44 +414,53 @@ export async function getAnonymousToken(): Promise<TokensData> {
   const tokens = (await resp.json()) as TokensData;
   tokens.saved_at = new Date().toISOString();
   tokens.is_anonymous = true;
+  tokens.country = cfg.country;
   return tokens;
 }
 
 /**
- * Anonymous access tokens are minted per process, not per request: AH returns a
- * brand-new token on every mint, and re-minting per call threw away the cache
- * scope and added an extra round-trip to every upstream fetch.
+ * Anonymous access tokens are minted per process (and per country), not per request:
+ * AH returns a brand-new token on every mint, and re-minting per call threw away the
+ * cache scope and added an extra round-trip to every upstream fetch.
  */
-let anonymousTokenCache: { accessToken: string; expiresAt: number } | null = null;
+const anonymousTokenCache = new Map<AhCountry, { accessToken: string; expiresAt: number }>();
 
-export function clearAnonymousTokenCache(): void {
-  anonymousTokenCache = null;
+export function clearAnonymousTokenCache(country?: AhCountry): void {
+  if (country) {
+    anonymousTokenCache.delete(resolveCountry(country));
+  } else {
+    anonymousTokenCache.clear();
+  }
 }
 
-async function getCachedAnonymousToken(): Promise<string> {
+async function getCachedAnonymousToken(country?: AhCountry): Promise<string> {
+  const resolved = resolveCountry(country);
   const now = Date.now();
-  if (anonymousTokenCache && anonymousTokenCache.expiresAt > now) {
-    return anonymousTokenCache.accessToken;
+  const cached = anonymousTokenCache.get(resolved);
+  if (cached && cached.expiresAt > now) {
+    return cached.accessToken;
   }
 
-  const anon = await getAnonymousToken();
+  const anon = await getAnonymousToken(resolved);
   const lifetimeMs = Math.max(0, (anon.expires_in ?? 3600) * 1000);
   // Renew a minute early so a request never starts with a dying token.
-  anonymousTokenCache = {
+  anonymousTokenCache.set(resolved, {
     accessToken: anon.access_token,
     expiresAt: now + Math.max(0, lifetimeMs - 60_000),
-  };
+  });
   return anon.access_token;
 }
 
-export async function getValidAccessToken(): Promise<string> {
-  const tokens = await loadTokens();
+export async function getValidAccessToken(country?: AhCountry): Promise<string> {
+  const resolved = resolveCountry(country);
+  const tokens = await loadTokens(resolved);
+  assertTokenCountryMatches(tokens, resolved, "use");
   let accessToken = tokens?.access_token;
   const { token: refreshToken } = resolveRefreshToken(tokens);
 
   if (!accessToken && !refreshToken) {
     // If no user session is available, fallback to an anonymous token for search/browsing
-    return getCachedAnonymousToken();
+    return getCachedAnonymousToken(resolved);
   }
 
   let shouldRefresh = false;
@@ -408,23 +481,27 @@ export async function getValidAccessToken(): Promise<string> {
 
   if (shouldRefresh && refreshToken) {
     try {
-      const fresh = await refreshTokens(tokens || undefined);
+      const fresh = await refreshTokens(tokens || undefined, { country: resolved });
       accessToken = fresh.access_token;
-    } catch {
+    } catch (err) {
+      if (err instanceof AhAuthError && err.code === "COUNTRY_MISMATCH") {
+        throw err;
+      }
       // If refresh failed and we have an existing token, attempt using it or fallback to anon
       if (!accessToken) {
-        return getCachedAnonymousToken();
+        return getCachedAnonymousToken(resolved);
       }
     }
   }
 
-  return accessToken || (await getCachedAnonymousToken());
+  return accessToken || (await getCachedAnonymousToken(resolved));
 }
 
 let stealthConfigured = false;
 
 export async function loginWithBrowser(
-  url: string
+  url: string,
+  country?: AhCountry
 ): Promise<{ redirectUrl: string; close: () => Promise<void> } | null> {
   let chromium: any;
   try {
@@ -445,7 +522,9 @@ export async function loginWithBrowser(
     }
   }
 
-  const profileDir = path.join(os.homedir(), ".config", "appie-mcp", "browser_profile");
+  const resolvedCountry = resolveCountry(country);
+  const profileName = resolvedCountry === "BE" ? "browser_profile_be" : "browser_profile";
+  const profileDir = path.join(os.homedir(), ".config", "appie-mcp", profileName);
   try {
     fs.mkdirSync(profileDir, { recursive: true });
   } catch {
@@ -542,19 +621,22 @@ function openInSystemBrowser(url: string) {
   }
 }
 
-export async function loginCli(opts: { manual?: boolean; save?: boolean } = {}): Promise<void> {
-  const authUrl = buildAuthorizeUrl();
+export async function loginCli(
+  opts: { manual?: boolean; save?: boolean; country?: AhCountry } = {}
+): Promise<void> {
+  const cfg = getCountryConfig(opts.country);
+  const authUrl = buildAuthorizeUrl(cfg.country);
 
-  console.log("=" .repeat(60));
-  console.log("🔐 ALBERT HEIJN (APPIE) MCP LOGIN");
-  console.log("=" .repeat(60));
+  console.log("=".repeat(60));
+  console.log(`🔐 ALBERT HEIJN (APPIE) MCP LOGIN [${cfg.country}]`);
+  console.log("=".repeat(60));
 
   let capturedUrl: string | null = null;
   let browserHandle: { redirectUrl: string; close: () => Promise<void> } | null = null;
 
   if (!opts.manual) {
     try {
-      browserHandle = await loginWithBrowser(authUrl);
+      browserHandle = await loginWithBrowser(authUrl, cfg.country);
       if (browserHandle) {
         capturedUrl = browserHandle.redirectUrl;
       }
@@ -593,9 +675,12 @@ export async function loginCli(opts: { manual?: boolean; save?: boolean } = {}):
 
   console.log("\nExchanging authorization code with Albert Heijn...");
   try {
-    const tokens = await exchangeCode(codeToExchange, { save: true });
-    console.log("✅ Successfully authenticated with Albert Heijn!");
-    console.log(`📁 Tokens saved to: ${getTokensFilePath()}`);
+    const tokens = await exchangeCode(codeToExchange, {
+      save: true,
+      country: cfg.country,
+    });
+    console.log(`✅ Successfully authenticated with Albert Heijn (${cfg.country})!`);
+    console.log(`📁 Tokens saved to: ${getTokensFilePath(cfg.country)}`);
     console.log(`🔑 Refresh Token: ${tokens.refresh_token ? "Active" : "None"}`);
   } catch (err: any) {
     console.error(`❌ Authentication failed: ${err.message}`);

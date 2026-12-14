@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { AhCountry, resolveCountry } from "./country.js";
 import { TokensData } from "./types.js";
 
 /**
@@ -37,38 +38,64 @@ export function getProjectDir(): string {
 export const TOKENS_FILE_ENV_VAR = "APPIE_TOKENS_FILE";
 export const LEGACY_TOKENS_FILE_ENV_VAR = "AH_TOKENS_FILE";
 
+let warnedEnvOverridePath: string | null = null;
+let lastEnvOverridePath: string | null = null;
+const seenEnvOverrideCountries = new Set<AhCountry>();
+
 /**
  * Resolve the path for tokens.json following the XDG Base Directory standard.
  *
+ * For Belgium (`BE`), a separate `tokens-be.json` filename is used by default
+ * so Dutch and Belgian sessions can coexist without overwriting each other.
+ *
  * Priority:
  * 1. Explicit APPIE_TOKENS_FILE or AH_TOKENS_FILE environment variable override
- * 2. Mounted container data volume (/data/tokens.json) if present
- * 3. User config directory (~/.config/appie-mcp/tokens.json) if existing
- * 4. Project root tokens.json if existing (for backward compatibility)
- * 5. Current working directory tokens.json if existing
- * 6. Default for new sessions: ~/.config/appie-mcp/tokens.json (keeps project working tree clean)
+ * 2. Mounted container data volume (/data/<filename>) if present
+ * 3. User config directory (~/.config/appie-mcp/<filename>) if existing
+ * 4. Project root <filename> if existing (for backward compatibility)
+ * 5. Current working directory <filename> if existing
+ * 6. Default for new sessions: ~/.config/appie-mcp/<filename> (keeps project working tree clean)
  */
-export function getTokensFilePath(): string {
+export function getTokensFilePath(country?: AhCountry): string {
   const envPath = process.env.APPIE_TOKENS_FILE || process.env.AH_TOKENS_FILE;
-  if (envPath) return path.resolve(envPath.replace(/^~/, os.homedir()));
+  if (envPath) {
+    const resolvedPath = path.resolve(envPath.replace(/^~/, os.homedir()));
+    if (lastEnvOverridePath !== resolvedPath) {
+      lastEnvOverridePath = resolvedPath;
+      seenEnvOverrideCountries.clear();
+    }
+    seenEnvOverrideCountries.add(resolveCountry(country));
+    if (warnedEnvOverridePath !== resolvedPath && seenEnvOverrideCountries.size > 1) {
+      warnedEnvOverridePath = resolvedPath;
+      console.error(
+        `[appie-mcp] WARNING: ${TOKENS_FILE_ENV_VAR}/${LEGACY_TOKENS_FILE_ENV_VAR} (${resolvedPath}) overrides ` +
+          `the country-scoped token paths and was accessed for multiple countries ` +
+          `(${[...seenEnvOverrideCountries].join(", ")}). Unset it to keep NL and BE sessions separate.`
+      );
+    }
+    return resolvedPath;
+  }
+
+  const resolvedCountry = resolveCountry(country);
+  const fileName = resolvedCountry === "BE" ? "tokens-be.json" : "tokens.json";
 
   // 1. Container data directory if present
-  const containerData = "/data/tokens.json";
+  const containerData = `/data/${fileName}`;
   if (fs.existsSync(containerData)) return containerData;
 
-  // 2. Global user config (~/.config/appie-mcp/tokens.json) if it exists
-  const globalConfig = path.join(os.homedir(), ".config", "appie-mcp", "tokens.json");
+  // 2. Global user config (~/.config/appie-mcp/<fileName>) if it exists
+  const globalConfig = path.join(os.homedir(), ".config", "appie-mcp", fileName);
   if (fs.existsSync(globalConfig)) return globalConfig;
 
-  // 3. Project root tokens.json if it exists (for backward compatibility)
-  const projectFile = path.join(getProjectDir(), "tokens.json");
+  // 3. Project root <fileName> if it exists (for backward compatibility)
+  const projectFile = path.join(getProjectDir(), fileName);
   if (fs.existsSync(projectFile)) return projectFile;
 
-  // 4. Working directory tokens.json if it exists
-  const cwdFile = path.resolve(process.cwd(), "tokens.json");
+  // 4. Working directory <fileName> if it exists
+  const cwdFile = path.resolve(process.cwd(), fileName);
   if (fs.existsSync(cwdFile)) return cwdFile;
 
-  // Default: XDG standard ~/.config/appie-mcp/tokens.json
+  // Default: XDG standard ~/.config/appie-mcp/<fileName>
   return globalConfig;
 }
 
@@ -79,17 +106,17 @@ export function getTokensFilePath(): string {
  * Vault, AWS Secrets Manager, or Redis) via `setTokenStore()`.
  */
 export interface TokenStore {
-  load(): TokensData | null | Promise<TokensData | null>;
-  save(tokens: TokensData): void | Promise<void>;
-  assertWritable?(): void | Promise<void>;
-  withLock?<T>(fn: (ctx: { waited: boolean }) => Promise<T>): Promise<T>;
+  load(country?: AhCountry): TokensData | null | Promise<TokensData | null>;
+  save(tokens: TokensData, country?: AhCountry): void | Promise<void>;
+  assertWritable?(country?: AhCountry): void | Promise<void>;
+  withLock?<T>(fn: (ctx: { waited: boolean }) => Promise<T>, country?: AhCountry): Promise<T>;
 }
 
 export class FileTokenStore implements TokenStore {
-  constructor(private getFilePath: () => string = getTokensFilePath) {}
+  constructor(private getFilePath: (country?: AhCountry) => string = getTokensFilePath) {}
 
-  load(): TokensData | null {
-    const filePath = this.getFilePath();
+  load(country?: AhCountry): TokensData | null {
+    const filePath = this.getFilePath(country);
     if (fs.existsSync(filePath)) {
       try {
         const content = fs.readFileSync(filePath, "utf-8");
@@ -105,8 +132,10 @@ export class FileTokenStore implements TokenStore {
     return null;
   }
 
-  assertWritable(): void {
-    const filePath = this.getFilePath();
+  assertWritable(country?: AhCountry): void {
+    const filePath = this.getFilePath(country);
+    const defaultContainerPath =
+      resolveCountry(country) === "BE" ? "/data/tokens-be.json" : "/data/tokens.json";
     try {
       const dir = path.dirname(filePath);
       fs.mkdirSync(dir, { recursive: true });
@@ -121,13 +150,16 @@ export class FileTokenStore implements TokenStore {
         `Could not verify that the Albert Heijn tokens can be persisted to ${filePath} before refresh (${reason}). ` +
           `Refreshing now would consume the live token without saving the replacement. Fix the cause above and set ` +
           `${TOKENS_FILE_ENV_VAR} to a writable file on persistent storage (for a container: mount a volume and use ` +
-          `${TOKENS_FILE_ENV_VAR}=/data/tokens.json).`
+          `${TOKENS_FILE_ENV_VAR}=${defaultContainerPath}).`
       );
     }
   }
 
-  save(tokens: TokensData): void {
-    const filePath = this.getFilePath();
+  save(tokens: TokensData, country?: AhCountry): void {
+    const effectiveCountry = country ?? tokens.country;
+    const filePath = this.getFilePath(effectiveCountry);
+    const defaultContainerPath =
+      resolveCountry(effectiveCountry) === "BE" ? "/data/tokens-be.json" : "/data/tokens.json";
     const dir = path.dirname(filePath);
     const tempPath = path.join(
       dir,
@@ -152,7 +184,7 @@ export class FileTokenStore implements TokenStore {
         "TOKENS_NOT_PERSISTED",
         `Could not persist the Albert Heijn tokens to ${filePath} (${reason}). The rotated token was not persisted ` +
           `and is unavailable to subsequent refresh attempts. Fix the cause above and set ${TOKENS_FILE_ENV_VAR} ` +
-          `to a writable file on persistent storage (for a container: mount a volume and use ${TOKENS_FILE_ENV_VAR}=/data/tokens.json).`
+          `to a writable file on persistent storage (for a container: mount a volume and use ${TOKENS_FILE_ENV_VAR}=${defaultContainerPath}).`
       );
     }
 
@@ -168,8 +200,8 @@ export class FileTokenStore implements TokenStore {
     }
   }
 
-  getLockFilePath(): string {
-    const filePath = this.getFilePath();
+  getLockFilePath(country?: AhCountry): string {
+    const filePath = this.getFilePath(country);
     const dir = path.dirname(filePath);
     const base = path.basename(filePath);
     return path.join(dir, `.${base}.lock`);
@@ -181,9 +213,10 @@ export class FileTokenStore implements TokenStore {
    */
   async acquireLock(
     timeoutMs = 15000,
-    staleMs = 10000
+    staleMs = 10000,
+    country?: AhCountry
   ): Promise<{ release: () => void; waited: boolean }> {
-    const lockPath = this.getLockFilePath();
+    const lockPath = this.getLockFilePath(country);
     const dir = path.dirname(lockPath);
     try {
       fs.mkdirSync(dir, { recursive: true });
@@ -291,8 +324,8 @@ export class FileTokenStore implements TokenStore {
     }
   }
 
-  async withLock<T>(fn: (ctx: { waited: boolean }) => Promise<T>): Promise<T> {
-    const { release, waited } = await this.acquireLock();
+  async withLock<T>(fn: (ctx: { waited: boolean }) => Promise<T>, country?: AhCountry): Promise<T> {
+    const { release, waited } = await this.acquireLock(15000, 10000, country);
     try {
       return await fn({ waited });
     } finally {
@@ -302,64 +335,114 @@ export class FileTokenStore implements TokenStore {
 }
 
 export class MemoryTokenStore implements TokenStore {
-  private tokens: TokensData | null = null;
-  private lockPromise: Promise<void> = Promise.resolve();
-  private pendingLocks = 0;
+  private readonly tokensByCountry = new Map<AhCountry, TokensData>();
+  private readonly locksByCountry = new Map<
+    AhCountry,
+    { promise: Promise<void>; pending: number }
+  >();
 
   constructor(initialTokens?: TokensData | null) {
-    this.tokens = initialTokens ?? null;
+    if (initialTokens) {
+      this.tokensByCountry.set(resolveCountry(initialTokens.country), initialTokens);
+    }
   }
-  load(): TokensData | null {
-    return this.tokens;
+  load(country?: AhCountry): TokensData | null {
+    return this.tokensByCountry.get(resolveCountry(country)) ?? null;
   }
-  save(tokens: TokensData): void {
-    this.tokens = tokens;
+  save(tokens: TokensData, country?: AhCountry): void {
+    this.tokensByCountry.set(resolveCountry(country ?? tokens.country), tokens);
   }
   assertWritable(): void {}
 
-  async withLock<T>(fn: (ctx: { waited: boolean }) => Promise<T>): Promise<T> {
-    const waited = this.pendingLocks > 0;
-    this.pendingLocks++;
+  async withLock<T>(
+    fn: (ctx: { waited: boolean }) => Promise<T>,
+    country?: AhCountry
+  ): Promise<T> {
+    const resolved = resolveCountry(country);
+    let state = this.locksByCountry.get(resolved);
+    if (!state) {
+      state = { promise: Promise.resolve(), pending: 0 };
+      this.locksByCountry.set(resolved, state);
+    }
+    const waited = state.pending > 0;
+    state.pending++;
     let release: () => void;
     const nextLock = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const prevLock = this.lockPromise;
-    this.lockPromise = nextLock;
+    const prevLock = state.promise;
+    state.promise = nextLock;
     await prevLock;
     try {
       return await fn({ waited });
     } finally {
-      this.pendingLocks--;
+      state.pending--;
       release!();
     }
   }
 }
 
 export class HttpTokenStore implements TokenStore {
-  constructor(private url: string, private authHeader?: string) {}
+  private warnedStaticCountryUrl = false;
+  private readonly seenCountries = new Set<AhCountry>();
 
-  async load(): Promise<TokensData | null> {
+  constructor(
+    private url: string | ((country: AhCountry) => string),
+    private authHeader?: string
+  ) {}
+
+  private resolveTarget(country?: AhCountry): { url: string; country: AhCountry } {
+    const resolved = resolveCountry(country);
+    if (typeof this.url === "function") {
+      return { url: this.url(resolved), country: resolved };
+    }
+    if (this.url.includes("{country}")) {
+      return {
+        url: this.url.replaceAll("{country}", resolved.toLowerCase()),
+        country: resolved,
+      };
+    }
+    this.seenCountries.add(resolved);
+    if (!this.warnedStaticCountryUrl && this.seenCountries.size > 1) {
+      this.warnedStaticCountryUrl = true;
+      console.error(
+        `[appie-mcp] WARNING: HttpTokenStore is configured with a static URL (${this.url}) ` +
+          `and accessed for multiple countries (${[...this.seenCountries].join(", ")}). ` +
+          `Include "{country}" in the URL to isolate NL and BE sessions.`
+      );
+    }
+    return { url: this.url, country: resolved };
+  }
+
+  async load(country?: AhCountry): Promise<TokensData | null> {
+    const target = this.resolveTarget(country);
     try {
-      const res = await fetch(this.url, {
-        headers: this.authHeader ? { Authorization: this.authHeader } : {},
+      const res = await fetch(target.url, {
+        headers: {
+          "X-Appie-Country": target.country,
+          ...(this.authHeader ? { Authorization: this.authHeader } : {}),
+        },
       });
       if (!res.ok) return null;
       return (await res.json()) as TokensData;
     } catch (error: any) {
-      console.error(`[appie-mcp] WARNING: failed to load tokens from ${this.url}: ${error.message}`);
+      console.error(
+        `[appie-mcp] WARNING: failed to load tokens from ${target.url}: ${error.message}`
+      );
       return null;
     }
   }
 
   async assertWritable(): Promise<void> {}
 
-  async save(tokens: TokensData): Promise<void> {
+  async save(tokens: TokensData, country?: AhCountry): Promise<void> {
+    const target = this.resolveTarget(country ?? tokens.country);
     try {
-      const res = await fetch(this.url, {
+      const res = await fetch(target.url, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
+          "X-Appie-Country": target.country,
           ...(this.authHeader ? { Authorization: this.authHeader } : {}),
         },
         body: JSON.stringify(tokens),
@@ -370,7 +453,7 @@ export class HttpTokenStore implements TokenStore {
     } catch (error: any) {
       throw new AhAuthError(
         "TOKENS_NOT_PERSISTED",
-        `Could not persist the Albert Heijn tokens to ${this.url} (${error.message}).`
+        `Could not persist the Albert Heijn tokens to ${target.url} (${error.message}).`
       );
     }
   }
@@ -396,19 +479,19 @@ export function setTokenStore(store: TokenStore | null): void {
   activeTokenStore = store;
 }
 
-export function loadTokens(): TokensData | null | Promise<TokensData | null> {
-  return getTokenStore().load();
+export function loadTokens(country?: AhCountry): TokensData | null | Promise<TokensData | null> {
+  return getTokenStore().load(country);
 }
 
-export function assertTokensPathWritable(): void | Promise<void> {
+export function assertTokensPathWritable(country?: AhCountry): void | Promise<void> {
   const store = getTokenStore();
   if (store.assertWritable) {
-    return store.assertWritable();
+    return store.assertWritable(country);
   }
 }
 
-export function saveTokens(tokens: TokensData): void | Promise<void> {
-  return getTokenStore().save(tokens);
+export function saveTokens(tokens: TokensData, country?: AhCountry): void | Promise<void> {
+  return getTokenStore().save(tokens, country ?? tokens.country);
 }
 
 /**
