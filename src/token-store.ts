@@ -38,7 +38,9 @@ export function getProjectDir(): string {
 export const TOKENS_FILE_ENV_VAR = "APPIE_TOKENS_FILE";
 export const LEGACY_TOKENS_FILE_ENV_VAR = "AH_TOKENS_FILE";
 
-let warnedEnvOverride = false;
+let warnedEnvOverridePath: string | null = null;
+let lastEnvOverridePath: string | null = null;
+const seenEnvOverrideCountries = new Set<AhCountry>();
 
 /**
  * Resolve the path for tokens.json following the XDG Base Directory standard.
@@ -57,14 +59,21 @@ let warnedEnvOverride = false;
 export function getTokensFilePath(country?: AhCountry): string {
   const envPath = process.env.APPIE_TOKENS_FILE || process.env.AH_TOKENS_FILE;
   if (envPath) {
-    if (!warnedEnvOverride && resolveCountry(country) === "BE") {
-      warnedEnvOverride = true;
+    const resolvedPath = path.resolve(envPath.replace(/^~/, os.homedir()));
+    if (lastEnvOverridePath !== resolvedPath) {
+      lastEnvOverridePath = resolvedPath;
+      seenEnvOverrideCountries.clear();
+    }
+    seenEnvOverrideCountries.add(resolveCountry(country));
+    if (warnedEnvOverridePath !== resolvedPath && seenEnvOverrideCountries.size > 1) {
+      warnedEnvOverridePath = resolvedPath;
       console.error(
-        `[appie-mcp] WARNING: ${TOKENS_FILE_ENV_VAR}/${LEGACY_TOKENS_FILE_ENV_VAR} overrides the country-scoped ` +
-          `token paths, so the NL and BE sessions will share one file. Unset it to keep them separate.`
+        `[appie-mcp] WARNING: ${TOKENS_FILE_ENV_VAR}/${LEGACY_TOKENS_FILE_ENV_VAR} (${resolvedPath}) overrides ` +
+          `the country-scoped token paths and was accessed for multiple countries ` +
+          `(${[...seenEnvOverrideCountries].join(", ")}). Unset it to keep NL and BE sessions separate.`
       );
     }
-    return path.resolve(envPath.replace(/^~/, os.homedir()));
+    return resolvedPath;
   }
 
   const resolvedCountry = resolveCountry(country);
@@ -125,6 +134,8 @@ export class FileTokenStore implements TokenStore {
 
   assertWritable(country?: AhCountry): void {
     const filePath = this.getFilePath(country);
+    const defaultContainerPath =
+      resolveCountry(country) === "BE" ? "/data/tokens-be.json" : "/data/tokens.json";
     try {
       const dir = path.dirname(filePath);
       fs.mkdirSync(dir, { recursive: true });
@@ -139,13 +150,16 @@ export class FileTokenStore implements TokenStore {
         `Could not verify that the Albert Heijn tokens can be persisted to ${filePath} before refresh (${reason}). ` +
           `Refreshing now would consume the live token without saving the replacement. Fix the cause above and set ` +
           `${TOKENS_FILE_ENV_VAR} to a writable file on persistent storage (for a container: mount a volume and use ` +
-          `${TOKENS_FILE_ENV_VAR}=/data/tokens.json).`
+          `${TOKENS_FILE_ENV_VAR}=${defaultContainerPath}).`
       );
     }
   }
 
   save(tokens: TokensData, country?: AhCountry): void {
-    const filePath = this.getFilePath(country ?? tokens.country);
+    const effectiveCountry = country ?? tokens.country;
+    const filePath = this.getFilePath(effectiveCountry);
+    const defaultContainerPath =
+      resolveCountry(effectiveCountry) === "BE" ? "/data/tokens-be.json" : "/data/tokens.json";
     const dir = path.dirname(filePath);
     const tempPath = path.join(
       dir,
@@ -170,7 +184,7 @@ export class FileTokenStore implements TokenStore {
         "TOKENS_NOT_PERSISTED",
         `Could not persist the Albert Heijn tokens to ${filePath} (${reason}). The rotated token was not persisted ` +
           `and is unavailable to subsequent refresh attempts. Fix the cause above and set ${TOKENS_FILE_ENV_VAR} ` +
-          `to a writable file on persistent storage (for a container: mount a volume and use ${TOKENS_FILE_ENV_VAR}=/data/tokens.json).`
+          `to a writable file on persistent storage (for a container: mount a volume and use ${TOKENS_FILE_ENV_VAR}=${defaultContainerPath}).`
       );
     }
 

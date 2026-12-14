@@ -205,7 +205,7 @@ In Claude Desktop, you can run Belgium alongside (or instead of) the Netherlands
 }
 ```
 
-* **Separate credentials:** Belgian tokens are stored in `~/.config/appie-mcp/tokens-be.json` (and use a separate browser login profile) by default so NL and BE sessions coexist cleanly. Override with `APPIE_TOKENS_FILE` if needed.
+* **Separate credentials:** Belgian tokens are stored in `~/.config/appie-mcp/tokens-be.json` (and use a separate browser login profile) by default so NL and BE sessions coexist cleanly. Override with `APPIE_TOKENS_FILE` if needed. For `HttpTokenStore` / `APPIE_TOKEN_STORE_URL`, include `{country}` in the URL (e.g. `https://tokens.example/{country}`) to isolate sessions; requests also include an `X-Appie-Country` header (`NL` or `BE`).
 * **Regional routing:** Belgium mode uses `https://login.ah.be`, `https://api.ah.be`, `https://www.ah.be`, `clientId: appie-be-android`, `X-Application: AHBEWEBSHOP`, and `X-Accept-Language: nl-BE`.
 * **Known upstream quirk:** Albert Heijn's GraphQL `storesSearch` endpoint currently only returns Dutch stores even when queried against `api.ah.be` with Belgian headers. Product catalog, pricing, categories, bonus offers, recipes, and account endpoints all reflect the Belgian storefront.
 

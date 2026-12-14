@@ -58,7 +58,12 @@ export async function showStatus(client: AhClient): Promise<void> {
   console.log(`Country:       ${cfg.country} (${cfg.apiBase})`);
   console.log(`Token storage: ${getTokensFilePath(cfg.country)}`);
 
-  const tokenCountry = tokens?.country ? resolveCountry(tokens.country) : undefined;
+  const hasStoredCredentials = Boolean(tokens?.access_token || tokens?.refresh_token);
+  const tokenCountry = hasStoredCredentials
+    ? tokens?.country
+      ? resolveCountry(tokens.country)
+      : "NL"
+    : undefined;
   const hasCountryMismatch = Boolean(tokenCountry && tokenCountry !== cfg.country);
   const countryHint = cfg.country === "BE" ? " --country be" : "";
 
@@ -66,10 +71,12 @@ export async function showStatus(client: AhClient): Promise<void> {
     console.log("⚠️ No user session found. Operating in anonymous / public search mode.");
     console.log(`\nRun 'npx appie-mcp login${countryHint}' to connect your personal Albert Heijn account.`);
   } else if (hasCountryMismatch) {
+    const storedLabel = tokens.country ? tokenCountry : "untagged (legacy NL)";
     console.log(
-      `⚠️ Stored token belongs to ${tokenCountry}, not ${cfg.country} (COUNTRY_MISMATCH).`
+      `⚠️ Stored token belongs to ${storedLabel}, not ${cfg.country} (COUNTRY_MISMATCH).`
     );
     console.log(`\nRun 'npx appie-mcp login${countryHint}' to authenticate for ${cfg.country}.`);
+    return;
   } else {
     console.log(`Access Token:  ${tokens.access_token ? "✅ Present" : "❌ Missing"}`);
     console.log(`Refresh Token: ${tokens.refresh_token ? "✅ Active (Permanent)" : "❌ None"}`);

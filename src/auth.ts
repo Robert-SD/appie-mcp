@@ -278,11 +278,15 @@ function assertTokenCountryMatches(
   expectedCountry: AhCountry,
   action: "use" | "refresh"
 ): void {
-  const tokenCountry = tokens?.country ? resolveCountry(tokens.country) : undefined;
-  if (tokenCountry && tokenCountry !== expectedCountry) {
+  if (!tokens || (!tokens.access_token && !tokens.refresh_token)) {
+    return;
+  }
+  const tokenCountry = tokens.country ? resolveCountry(tokens.country) : "NL";
+  if (tokenCountry !== expectedCountry) {
+    const tokenDesc = tokens.country ? `a ${tokenCountry}` : "an untagged (legacy NL)";
     throw new AhAuthError(
       "COUNTRY_MISMATCH",
-      `Refusing to ${action} a ${tokenCountry} token as ${expectedCountry}. Run ` +
+      `Refusing to ${action} ${tokenDesc} token as ${expectedCountry}. Run ` +
         `'appie-mcp login${expectedCountry === "BE" ? " --country be" : ""}' to authenticate for ${expectedCountry}.`
     );
   }
@@ -294,18 +298,19 @@ export async function refreshTokens(
 ): Promise<TokensData> {
   const store = getTokenStore();
   const requestedCountry = opts.country ? resolveCountry(opts.country) : undefined;
-  const initialTokens = existing || (await loadTokens(requestedCountry));
+  const expectedCountry = existing ? requestedCountry : resolveCountry(opts.country);
+  const initialTokens = existing || (await loadTokens(expectedCountry));
   const initialRefreshToken = initialTokens?.refresh_token;
   const initialSavedAt = initialTokens?.saved_at;
   const initialCountry = initialTokens?.country ? resolveCountry(initialTokens.country) : undefined;
 
   // A token file tagged with another country would refresh against one host while
   // saving into the other country's file, so refuse instead of guessing.
-  if (requestedCountry) {
-    assertTokenCountryMatches(initialTokens, requestedCountry, "refresh");
+  if (expectedCountry) {
+    assertTokenCountryMatches(initialTokens, expectedCountry, "refresh");
   }
 
-  const cfg = getCountryConfig(requestedCountry ?? initialCountry);
+  const cfg = getCountryConfig(expectedCountry ?? initialCountry);
 
   const doRefresh = async (ctx?: { waited?: boolean }): Promise<TokensData> => {
     const tokens = (await loadTokens(cfg.country)) || initialTokens || null;

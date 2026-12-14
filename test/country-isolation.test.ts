@@ -11,6 +11,7 @@ import {
   MemoryTokenStore,
   clearAnonymousTokenCache,
   exchangeCode,
+  getTokensFilePath,
   getValidAccessToken,
   loadTokens,
   refreshTokens,
@@ -18,7 +19,7 @@ import {
   setActiveCountry,
   setTokenStore,
 } from "../src/auth.js";
-import { splitGlobalFlags } from "../src/cli.js";
+import { showStatus, splitGlobalFlags } from "../src/cli.js";
 import { AhClient } from "../src/client.js";
 import type { AhCountry } from "../src/country.js";
 import type { TokenStore } from "../src/token-store.js";
@@ -378,5 +379,101 @@ describe("country-scoped credentials and CLI flags", () => {
 
     assert.equal(result.code, 1);
     assert.match(result.stderr, /--country requires a value/);
+  });
+
+  it("refreshTokens() without opts.country enforces the active country against mismatched tokens", async () => {
+    const { nlFile } = seedSessions(home);
+    process.env.APPIE_TOKENS_FILE = nlFile;
+    setActiveCountry("BE");
+    setTokenStore(null);
+    const seen = stubFetch();
+
+    await assert.rejects(
+      () => refreshTokens(),
+      (err: any) => err instanceof AhAuthError && err.code === "COUNTRY_MISMATCH"
+    );
+    assert.equal(seen.length, 0, "no refresh request should be sent for a foreign-country token");
+  });
+
+  it("refuses untagged (legacy NL) tokens in a shared file when running as BE, while allowing NL", async () => {
+    const legacyFile = path.join(home, "legacy-tokens.json");
+    fs.writeFileSync(
+      legacyFile,
+      JSON.stringify({
+        access_token: "LEGACY-NL-ACCESS",
+        refresh_token: "LEGACY-NL-REFRESH",
+        expires_in: 7200,
+        saved_at: new Date().toISOString(),
+      })
+    );
+    process.env.APPIE_TOKENS_FILE = legacyFile;
+    setTokenStore(null);
+    const seen = stubFetch();
+
+    // Still usable as NL
+    assert.equal(await getValidAccessToken("NL"), "LEGACY-NL-ACCESS");
+
+    // Refused as BE
+    await assert.rejects(
+      () => getValidAccessToken("BE"),
+      (err: any) =>
+        err instanceof AhAuthError &&
+        err.code === "COUNTRY_MISMATCH" &&
+        /untagged \(legacy NL\)/.test(err.message)
+    );
+    await assert.rejects(
+      () => refreshTokens(undefined, { country: "BE" }),
+      (err: any) => err instanceof AhAuthError && err.code === "COUNTRY_MISMATCH"
+    );
+    assert.equal(seen.length, 0);
+  });
+
+  it("showStatus exits early on COUNTRY_MISMATCH without making live API calls", async () => {
+    const { nlFile } = seedSessions(home);
+    process.env.APPIE_TOKENS_FILE = nlFile;
+    setTokenStore(null);
+    const seen = stubFetch();
+
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: any[]) => logs.push(args.join(" "));
+    try {
+      await showStatus(new AhClient(undefined, undefined, "BE"));
+    } finally {
+      console.log = origLog;
+    }
+
+    assert.equal(seen.length, 0, "showStatus should not call upstream APIs on COUNTRY_MISMATCH");
+    assert.ok(
+      logs.some((line) => line.includes("COUNTRY_MISMATCH")),
+      `expected COUNTRY_MISMATCH banner, got:\n${logs.join("\n")}`
+    );
+    assert.ok(
+      !logs.some((line) => line.includes("Verifying live API connection")),
+      "should not proceed to live API checks after mismatch"
+    );
+  });
+
+  it("APPIE_TOKENS_FILE does not warn in BE-only mode, but warns once if shared by NL and BE", () => {
+    const overrideFile = path.join(home, "dedicated-be.json");
+    process.env.APPIE_TOKENS_FILE = overrideFile;
+
+    const warnings: string[] = [];
+    const origError = console.error;
+    console.error = (...args: any[]) => warnings.push(args.join(" "));
+    try {
+      assert.equal(getTokensFilePath("BE"), overrideFile);
+      assert.equal(getTokensFilePath("BE"), overrideFile);
+      assert.equal(warnings.length, 0, "BE-only override should not emit a multi-country warning");
+
+      assert.equal(getTokensFilePath("NL"), overrideFile);
+      assert.equal(warnings.length, 1, "accessing the same override for both NL and BE should warn once");
+      assert.match(warnings[0], /multiple countries/);
+
+      assert.equal(getTokensFilePath("BE"), overrideFile);
+      assert.equal(warnings.length, 1, "warning should only fire once per override path");
+    } finally {
+      console.error = origError;
+    }
   });
 });
