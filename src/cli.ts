@@ -27,11 +27,11 @@ export function splitGlobalFlags(args: string[]): { countryFlag?: string; rest: 
       continue;
     }
     if (arg === "--country") {
-      const value = args[i + 1];
+      const value = args[i + 1]?.trim();
       if (!value || value.startsWith("-")) {
         throw new Error("--country requires a value (NL or BE).");
       }
-      countryFlag = value.trim();
+      countryFlag = value;
       i++;
       continue;
     }
@@ -58,10 +58,18 @@ export async function showStatus(client: AhClient): Promise<void> {
   console.log(`Country:       ${cfg.country} (${cfg.apiBase})`);
   console.log(`Token storage: ${getTokensFilePath(cfg.country)}`);
 
+  const tokenCountry = tokens?.country ? resolveCountry(tokens.country) : undefined;
+  const hasCountryMismatch = Boolean(tokenCountry && tokenCountry !== cfg.country);
+  const countryHint = cfg.country === "BE" ? " --country be" : "";
+
   if (!tokens) {
     console.log("⚠️ No user session found. Operating in anonymous / public search mode.");
-    const countryHint = cfg.country === "BE" ? " --country be" : "";
     console.log(`\nRun 'npx appie-mcp login${countryHint}' to connect your personal Albert Heijn account.`);
+  } else if (hasCountryMismatch) {
+    console.log(
+      `⚠️ Stored token belongs to ${tokenCountry}, not ${cfg.country} (COUNTRY_MISMATCH).`
+    );
+    console.log(`\nRun 'npx appie-mcp login${countryHint}' to authenticate for ${cfg.country}.`);
   } else {
     console.log(`Access Token:  ${tokens.access_token ? "✅ Present" : "❌ Missing"}`);
     console.log(`Refresh Token: ${tokens.refresh_token ? "✅ Active (Permanent)" : "❌ None"}`);

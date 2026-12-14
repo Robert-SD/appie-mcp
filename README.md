@@ -196,7 +196,7 @@ In Claude Desktop, you can run Belgium alongside (or instead of) the Netherlands
   "mcpServers": {
     "appie-be": {
       "command": "node",
-      "args": ["/Users/robert/Developer/appie-mcp/dist/index.js"],
+      "args": ["/path/to/appie-mcp/dist/index.js"],
       "env": {
         "APPIE_COUNTRY": "BE"
       }

@@ -6,8 +6,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  AhAuthError,
+  HttpTokenStore,
+  MemoryTokenStore,
   clearAnonymousTokenCache,
   exchangeCode,
+  getValidAccessToken,
   loadTokens,
   refreshTokens,
   resolveCountry,
@@ -58,7 +62,7 @@ function seedSessions(home: string): { nlFile: string; beFile: string } {
 }
 
 function stubFetch(
-  handler?: (url: string, init: any) => void
+  handler?: (url: string, init: any) => void | Promise<void>
 ): Array<{ url: string; headers: Record<string, string>; body: any }> {
   const seen: Array<{ url: string; headers: Record<string, string>; body: any }> = [];
   globalThis.fetch = (async (input: any, init: any) => {
@@ -66,7 +70,7 @@ function stubFetch(
     const headers = (init?.headers || {}) as Record<string, string>;
     const body = init?.body ? JSON.parse(init.body) : undefined;
     seen.push({ url, headers, body });
-    if (handler) handler(url, init);
+    if (handler) await handler(url, init);
     if (url.includes("/auth/token/anonymous")) {
       return new Response(JSON.stringify({ access_token: "anon", expires_in: 3600 }), {
         status: 200,
@@ -204,7 +208,125 @@ describe("country-scoped credentials and CLI flags", () => {
       rest: ["http", "--port", "9119"],
     });
     assert.throws(() => splitGlobalFlags(["status", "--country"]), /requires a value/);
+    assert.throws(() => splitGlobalFlags(["--country", "   ", "status"]), /requires a value/);
     assert.throws(() => splitGlobalFlags(["--country", "--verbose", "status"]), /requires a value/);
+  });
+
+  it("getValidAccessToken refuses to send an unexpired or expired NL token as BE", async () => {
+    const { nlFile } = seedSessions(home);
+    process.env.APPIE_TOKENS_FILE = nlFile;
+    const seen = stubFetch();
+    setTokenStore(null);
+
+    // Unexpired NL token in shared file
+    fs.writeFileSync(
+      nlFile,
+      JSON.stringify({
+        access_token: "NL-LIVE-TOKEN",
+        refresh_token: "NL-REFRESH",
+        expires_in: 7200,
+        saved_at: new Date().toISOString(),
+        country: "NL",
+      })
+    );
+    await assert.rejects(
+      () => getValidAccessToken("BE"),
+      (err: any) => err instanceof AhAuthError && err.code === "COUNTRY_MISMATCH"
+    );
+
+    // Expired NL token in shared file: COUNTRY_MISMATCH must not be swallowed
+    fs.writeFileSync(
+      nlFile,
+      JSON.stringify({
+        access_token: "NL-EXPIRED-TOKEN",
+        refresh_token: "NL-REFRESH",
+        expires_in: 60,
+        saved_at: new Date(Date.now() - 3600_000).toISOString(),
+        country: "NL",
+      })
+    );
+    await assert.rejects(
+      () => getValidAccessToken("BE"),
+      (err: any) => err instanceof AhAuthError && err.code === "COUNTRY_MISMATCH"
+    );
+    assert.equal(seen.length, 0, "no upstream request should be sent with a mismatched token");
+  });
+
+  it("refreshTokens rejects a mismatched token reloaded inside the lock", async () => {
+    let calls = 0;
+    const store: TokenStore = {
+      load: () => {
+        calls++;
+        // First load (before lock): matching BE token; second load (inside lock): foreign NL token
+        if (calls === 1) {
+          return {
+            access_token: "BE-OLD",
+            refresh_token: "BE-REFRESH",
+            saved_at: "2026-01-01T00:00:00.000Z",
+            country: "BE",
+          };
+        }
+        return {
+          access_token: "NL-NEW",
+          refresh_token: "NL-REFRESH",
+          saved_at: "2026-01-01T01:00:00.000Z",
+          country: "NL",
+        };
+      },
+      save: () => {},
+      withLock: async (fn) => fn({ waited: true }),
+    };
+    setTokenStore(store);
+    const seen = stubFetch();
+
+    await assert.rejects(
+      () => refreshTokens(undefined, { country: "BE" }),
+      (err: any) => err instanceof AhAuthError && err.code === "COUNTRY_MISMATCH"
+    );
+    assert.equal(seen.length, 0);
+  });
+
+  it("MemoryTokenStore locks independently per country", async () => {
+    const store = new MemoryTokenStore();
+    const events: string[] = [];
+    let releaseNl!: () => void;
+    const nlGate = new Promise<void>((resolve) => {
+      releaseNl = resolve;
+    });
+
+    const nlTask = store.withLock(async ({ waited }) => {
+      events.push(`nl:start:${waited}`);
+      await nlGate;
+      events.push("nl:end");
+    }, "NL");
+
+    // Wait a tick so NL holds its lock
+    await new Promise((r) => setTimeout(r, 10));
+
+    const beTask = store.withLock(async ({ waited }) => {
+      events.push(`be:start:${waited}`);
+      // Release NL only after BE actually entered its critical section
+      releaseNl();
+      events.push("be:end");
+    }, "BE");
+
+    await Promise.all([nlTask, beTask]);
+    assert.deepEqual(events, ["nl:start:false", "be:start:false", "be:end", "nl:end"]);
+  });
+
+  it("HttpTokenStore scopes URLs via {country} template and sends X-Appie-Country", async () => {
+    const seen = stubFetch();
+    const store = new HttpTokenStore("https://tokens.example/{country}", "Bearer secret");
+
+    await store.save({ access_token: "be-tok", country: "BE" }, "BE");
+    await store.load("NL");
+
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].url, "https://tokens.example/be");
+    assert.equal(seen[0].headers["X-Appie-Country"], "BE");
+    assert.equal(seen[0].headers["Authorization"], "Bearer secret");
+    assert.equal(seen[1].url, "https://tokens.example/nl");
+    assert.equal(seen[1].headers["X-Appie-Country"], "NL");
   });
 
   it("`appie-mcp --country be status` actually runs status instead of exiting silently", async () => {

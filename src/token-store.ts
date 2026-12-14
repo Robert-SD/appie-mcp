@@ -322,8 +322,10 @@ export class FileTokenStore implements TokenStore {
 
 export class MemoryTokenStore implements TokenStore {
   private readonly tokensByCountry = new Map<AhCountry, TokensData>();
-  private lockPromise: Promise<void> = Promise.resolve();
-  private pendingLocks = 0;
+  private readonly locksByCountry = new Map<
+    AhCountry,
+    { promise: Promise<void>; pending: number }
+  >();
 
   constructor(initialTokens?: TokensData | null) {
     if (initialTokens) {
@@ -338,49 +340,95 @@ export class MemoryTokenStore implements TokenStore {
   }
   assertWritable(): void {}
 
-  async withLock<T>(fn: (ctx: { waited: boolean }) => Promise<T>): Promise<T> {
-    const waited = this.pendingLocks > 0;
-    this.pendingLocks++;
+  async withLock<T>(
+    fn: (ctx: { waited: boolean }) => Promise<T>,
+    country?: AhCountry
+  ): Promise<T> {
+    const resolved = resolveCountry(country);
+    let state = this.locksByCountry.get(resolved);
+    if (!state) {
+      state = { promise: Promise.resolve(), pending: 0 };
+      this.locksByCountry.set(resolved, state);
+    }
+    const waited = state.pending > 0;
+    state.pending++;
     let release: () => void;
     const nextLock = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const prevLock = this.lockPromise;
-    this.lockPromise = nextLock;
+    const prevLock = state.promise;
+    state.promise = nextLock;
     await prevLock;
     try {
       return await fn({ waited });
     } finally {
-      this.pendingLocks--;
+      state.pending--;
       release!();
     }
   }
 }
 
 export class HttpTokenStore implements TokenStore {
-  constructor(private url: string, private authHeader?: string) {}
+  private warnedStaticCountryUrl = false;
+  private readonly seenCountries = new Set<AhCountry>();
 
-  async load(): Promise<TokensData | null> {
+  constructor(
+    private url: string | ((country: AhCountry) => string),
+    private authHeader?: string
+  ) {}
+
+  private resolveTarget(country?: AhCountry): { url: string; country: AhCountry } {
+    const resolved = resolveCountry(country);
+    if (typeof this.url === "function") {
+      return { url: this.url(resolved), country: resolved };
+    }
+    if (this.url.includes("{country}")) {
+      return {
+        url: this.url.replaceAll("{country}", resolved.toLowerCase()),
+        country: resolved,
+      };
+    }
+    this.seenCountries.add(resolved);
+    if (!this.warnedStaticCountryUrl && this.seenCountries.size > 1) {
+      this.warnedStaticCountryUrl = true;
+      console.error(
+        `[appie-mcp] WARNING: HttpTokenStore is configured with a static URL (${this.url}) ` +
+          `and accessed for multiple countries (${[...this.seenCountries].join(", ")}). ` +
+          `Include "{country}" in the URL to isolate NL and BE sessions.`
+      );
+    }
+    return { url: this.url, country: resolved };
+  }
+
+  async load(country?: AhCountry): Promise<TokensData | null> {
+    const target = this.resolveTarget(country);
     try {
-      const res = await fetch(this.url, {
-        headers: this.authHeader ? { Authorization: this.authHeader } : {},
+      const res = await fetch(target.url, {
+        headers: {
+          "X-Appie-Country": target.country,
+          ...(this.authHeader ? { Authorization: this.authHeader } : {}),
+        },
       });
       if (!res.ok) return null;
       return (await res.json()) as TokensData;
     } catch (error: any) {
-      console.error(`[appie-mcp] WARNING: failed to load tokens from ${this.url}: ${error.message}`);
+      console.error(
+        `[appie-mcp] WARNING: failed to load tokens from ${target.url}: ${error.message}`
+      );
       return null;
     }
   }
 
   async assertWritable(): Promise<void> {}
 
-  async save(tokens: TokensData): Promise<void> {
+  async save(tokens: TokensData, country?: AhCountry): Promise<void> {
+    const target = this.resolveTarget(country ?? tokens.country);
     try {
-      const res = await fetch(this.url, {
+      const res = await fetch(target.url, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
+          "X-Appie-Country": target.country,
           ...(this.authHeader ? { Authorization: this.authHeader } : {}),
         },
         body: JSON.stringify(tokens),
@@ -391,7 +439,7 @@ export class HttpTokenStore implements TokenStore {
     } catch (error: any) {
       throw new AhAuthError(
         "TOKENS_NOT_PERSISTED",
-        `Could not persist the Albert Heijn tokens to ${this.url} (${error.message}).`
+        `Could not persist the Albert Heijn tokens to ${target.url} (${error.message}).`
       );
     }
   }

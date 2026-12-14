@@ -273,6 +273,21 @@ export async function exchangeCode(
 
 const inflightRefreshes = new Map<AhCountry, Promise<TokensData>>();
 
+function assertTokenCountryMatches(
+  tokens: TokensData | null | undefined,
+  expectedCountry: AhCountry,
+  action: "use" | "refresh"
+): void {
+  const tokenCountry = tokens?.country ? resolveCountry(tokens.country) : undefined;
+  if (tokenCountry && tokenCountry !== expectedCountry) {
+    throw new AhAuthError(
+      "COUNTRY_MISMATCH",
+      `Refusing to ${action} a ${tokenCountry} token as ${expectedCountry}. Run ` +
+        `'appie-mcp login${expectedCountry === "BE" ? " --country be" : ""}' to authenticate for ${expectedCountry}.`
+    );
+  }
+}
+
 export async function refreshTokens(
   existing?: TokensData,
   opts: { country?: AhCountry } = {}
@@ -286,18 +301,15 @@ export async function refreshTokens(
 
   // A token file tagged with another country would refresh against one host while
   // saving into the other country's file, so refuse instead of guessing.
-  if (requestedCountry && initialCountry && requestedCountry !== initialCountry) {
-    throw new AhAuthError(
-      "COUNTRY_MISMATCH",
-      `Refusing to refresh a ${initialCountry} token as ${requestedCountry}. Run ` +
-        `'appie-mcp login${requestedCountry === "BE" ? " --country be" : ""}' to authenticate for ${requestedCountry}.`
-    );
+  if (requestedCountry) {
+    assertTokenCountryMatches(initialTokens, requestedCountry, "refresh");
   }
 
   const cfg = getCountryConfig(requestedCountry ?? initialCountry);
 
   const doRefresh = async (ctx?: { waited?: boolean }): Promise<TokensData> => {
     const tokens = (await loadTokens(cfg.country)) || initialTokens || null;
+    assertTokenCountryMatches(tokens, cfg.country, "refresh");
     const { token: rToken } = resolveRefreshToken(tokens);
 
     // Coalesce concurrent refreshes: if another process refreshed the token
@@ -437,6 +449,7 @@ async function getCachedAnonymousToken(country?: AhCountry): Promise<string> {
 export async function getValidAccessToken(country?: AhCountry): Promise<string> {
   const resolved = resolveCountry(country);
   const tokens = await loadTokens(resolved);
+  assertTokenCountryMatches(tokens, resolved, "use");
   let accessToken = tokens?.access_token;
   const { token: refreshToken } = resolveRefreshToken(tokens);
 
@@ -465,7 +478,10 @@ export async function getValidAccessToken(country?: AhCountry): Promise<string> 
     try {
       const fresh = await refreshTokens(tokens || undefined, { country: resolved });
       accessToken = fresh.access_token;
-    } catch {
+    } catch (err) {
+      if (err instanceof AhAuthError && err.code === "COUNTRY_MISMATCH") {
+        throw err;
+      }
       // If refresh failed and we have an existing token, attempt using it or fallback to anon
       if (!accessToken) {
         return getCachedAnonymousToken(resolved);
